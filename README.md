@@ -1,4 +1,4 @@
-# Stronghold Architect 3D — Foundation Alpha v0.01
+# Stronghold Architect 3D — Foundation Alpha v0.01.1
 
 Independent native Godot project. No HTML, browser wrapper, cloud service or login required.
 
@@ -27,3 +27,6 @@ Expected result: PHASE1_SMOKE_PASS. Test covers initial world, resident count, r
 
 ## Scope and provenance
 Both original repositories were read only. No original source or third-party assets were copied into this prototype; procedural placeholder art and scripts are original. The FDFD map-editor shared-builder approach and Stronghold Architect ten-minute clock informed the architecture. See docs/INTEGRATION.md. A new remote repo was not created: authenticated creation capability was unavailable. This source can be committed to an independent repository.
+
+### Save hotfix v0.01.1
+Save settlement or F5 shows a visible confirmation. Load restores seed, time, camera, and speed, then pauses for inspection. Existing version 1 saves remain compatible. The previous save is retained as a backup. Cross-process persistence and backup recovery are checked during CI.

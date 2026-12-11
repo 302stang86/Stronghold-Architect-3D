@@ -36,6 +36,11 @@ jobs:
           timeout 60 godot --headless -- --smoke-test | tee smoke.log
           grep -q PHASE1_SMOKE_PASS smoke.log
           rm smoke.log
+          timeout 60 godot --headless -- --persistence-write | tee persistence-write.log
+          grep -q PERSISTENCE_WRITE_PASS persistence-write.log
+          timeout 60 godot --headless -- --persistence-read | tee persistence-read.log
+          grep -q PERSISTENCE_READ_PASS persistence-read.log
+          rm persistence-*.log
       - name: Export native Windows executable
         run: |
           mkdir -p build
