@@ -8,14 +8,14 @@ var map_size := 256
 var biome := "Plains"
 var seed_id := 42
 # Legacy maps retain their original terrain. New Highlands use roughly double the feature wavelength.
-var terrain_generation := 2
+var terrain_generation := 3
 var edits := {}
 var objects := []
 var terrain_node: MeshInstance3D
 var props: Node3D
 var generated: Node3D
 
-func configure(value: int, size_value: int, biome_value: String, generation: int = 2) -> void:
+func configure(value: int, size_value: int, biome_value: String, generation: int = 3) -> void:
 	seed_id=value
 	map_size=size_value
 	biome=biome_value
@@ -36,7 +36,24 @@ func build_map() -> void:
 	add_child(generated)
 	rebuild()
 
+func has_natural_water() -> bool:
+	return terrain_generation>=3 and biome in ["Riverlands","Coastal"]
+
+func shoreline(z:float) -> float:
+	var phase:=float(posmod(seed_id,997))/997.0*TAU
+	var t:=z/float(map_size)
+	var offset:=0.23 if biome=="Riverlands" else 0.18
+	return map_size*(offset+0.045*sin(t*TAU*1.25+phase)+0.018*sin(t*TAU*2.8-phase))
+
 func base_height(x: float,z: float) -> float:
+	if has_natural_water():
+		var land:=3.5+maxf(0.0,ground_noise.get_noise_2d(x,z)*6.0)
+		if biome=="Riverlands":
+			var span:=maxf(8.0,map_size*0.035)
+			var d:=absf(x-shoreline(z))
+			return lerpf(-3.5,land,smoothstep(span*0.65,span*1.4,d))
+		var d:=shoreline(z)-x
+		return lerpf(-7.0,land,smoothstep(-map_size*0.035,map_size*0.045,d))
 	var blend:=smoothstep(28,65,maxf(absf(x),absf(z)))
 	var amplitude:=9.0
 	if biome=="Highlands": amplitude=32
@@ -77,6 +94,7 @@ func rebuild_terrain() -> void:
 				var tint:=Color("#788d53") if biome!="Drylands" else Color("#b8a06b")
 				if biome=="Woodland": tint=Color("#536d43")
 				if biome=="Highlands": tint=tint.lerp(Color("#a5a29a"),smoothstep(3,12,p.y))
+				if has_natural_water(): tint=Color("#b6a17a").lerp(tint,smoothstep(0.1,2.6,p.y))
 				st.set_color(tint.darkened(0.12+0.10*ground_noise.get_noise_2d(p.x*3,p.z*3)))
 				st.add_vertex(p)
 	st.index()
@@ -95,6 +113,7 @@ func clear_nodes(parent: Node) -> void:
 func rebuild() -> void:
 	rebuild_terrain()
 	clear_nodes(generated)
+	if has_natural_water(): add_natural_water()
 	rng.seed=seed_id
 	var count:=clampi(map_size*2,180,1100)
 	var trunk_mesh:=CylinderMesh.new()
@@ -112,6 +131,7 @@ func rebuild() -> void:
 		var x:=rng.randf_range(-map_size/2+4,map_size/2-4)
 		var z:=rng.randf_range(-map_size/2+4,map_size/2-4)
 		if absf(x)<32 and absf(z)<32: continue
+		if has_natural_water() and height(x,z)<2.2: continue
 		var mesh:=CylinderMesh.new()
 		mesh.top_radius=0.06
 		mesh.bottom_radius=1.4
@@ -130,6 +150,20 @@ func rebuild() -> void:
 	trunk_nodes.material_override=mat("wood")
 	generated.add_child(trunk_nodes)
 	rebuild_props()
+
+func add_natural_water() -> void:
+	var plane:=PlaneMesh.new()
+	plane.size=Vector2(map_size,map_size)
+	var n:=MeshInstance3D.new()
+	n.name="NaturalWater"
+	n.mesh=plane
+	n.position.y=0.0
+	var m:=StandardMaterial3D.new()
+	m.albedo_color=Color("#3e788b")
+	m.roughness=0.28
+	m.metallic=0.12
+	n.material_override=m
+	generated.add_child(n)
 
 func sculpt(point: Vector2,radius: float,amount: float,mode: String) -> void:
 	var half:=map_size/2
@@ -221,7 +255,7 @@ static func valid(data: Variant) -> bool:
 	if not data is Dictionary or data.get("version")!=1 or not str(data.get("seed","")).is_valid_int(): return false
 	if not number(data.get("size")) or float(data.size)!=int(data.size) or int(data.size) not in SIZES or data.get("biome") not in BIOMES: return false
 	var gen=data.get("terrain_generation",1)
-	if not number(gen) or gen!=int(gen) or int(gen) not in [1,2]: return false
+	if not number(gen) or gen!=int(gen) or int(gen) not in [1,2,3]: return false
 	var t=data.get("terrain")
 	var o=data.get("objects")
 	if not t is Dictionary or not o is Array or t.size()>70000 or o.size()>500: return false

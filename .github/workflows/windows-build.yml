@@ -50,6 +50,9 @@ jobs:
           timeout 90 godot --headless -- --construction-test | tee construction-test.log
           grep -q CONSTRUCTION_PASS construction-test.log
           rm construction-test.log
+          timeout 90 godot --headless --script tests/water_test.gd | tee water-test.log
+          grep -q WATER_BIOMES_PASS water-test.log
+          rm water-test.log
       - name: Export native Windows executable
         run: |
           mkdir -p build

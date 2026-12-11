@@ -146,7 +146,7 @@ func make_menu() -> void:
 	menu.add_child(v)
 	label(v,"STRONGHOLD",38)
 	label(v,"ARCHITECT 3D",30)
-	label(v,"FOUNDATION ALPHA  •  v0.20",14)
+	label(v,"FOUNDATION ALPHA  •  v0.20.1",14)
 	label(v,"Establish your medieval settlement.",17)
 	label(v,"World seed",16)
 	seed_input=LineEdit.new()
@@ -553,8 +553,6 @@ func generate_editor() -> void:
 	editor_world.place_asset("Keep",Vector2(0,-10),0,1)
 	editor_world.place_asset("Cottage",Vector2(-12,7),0,1)
 	editor_world.place_asset("Farm",Vector2(20,8),0,1)
-	if editor_world.biome=="Riverlands": editor_world.place_asset("River",Vector2(45,0),0,3)
-	if editor_world.biome=="Coastal": editor_world.place_asset("Pond",Vector2(65,0),0,4)
 	undo_maps.clear()
 	redo_maps.clear()
 	selected_object=-1

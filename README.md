@@ -1,4 +1,4 @@
-# Stronghold Architect 3D — Foundation Alpha v0.20
+# Stronghold Architect 3D — Foundation Alpha v0.20.1
 
 Independent native Godot project. No HTML, browser wrapper, cloud service or login required.
 
@@ -39,3 +39,6 @@ New Highlands generation uses broader, smoother landforms and approximately 75% 
 
 ### Phase 3 construction (v0.20)
 In a settlement press B or Build. Choose part, floor, direction and action. Click the terrain on the 4 m grid. Floors support walls, doors, windows, stairs, roofs and furniture. Upper floors require floors below. Enclose floor cells with walls/doorways/windows to assign room purposes. Show selected floor for interior visibility. Costs consume initial wood and stone; no refunds. Saves include construction data; old saves remain supported. This is an immediate-placement construction prototype: physical workers, structural engineering, navigable stairs, and economic production are later phases.
+
+### Riverlands and Coastal terrain fix (v0.20.1)
+New maps use continuous carved riverbeds or coastlines with a connected ocean, sand banks, and dry-land vegetation. Saved generation versions 1 and 2 retain original terrain. Regenerate to use the new terrain. Water is visual; swimming, boats and water pathfinding are future work.
