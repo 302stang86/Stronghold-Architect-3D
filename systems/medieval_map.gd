@@ -1,0 +1,242 @@
+extends "res://systems/settlement.gd"
+# Versioned map data independent of the visual scene. Inspired by FDFD's shared map builder.
+const SIZES = [256,512,1024]
+const BIOMES = ["Plains","Woodland","Highlands","Riverlands","Drylands","Coastal"]
+const ASSETS = ["Stone wall","Palisade","Tower","Cottage","Keep","Gate","Tree","Rock","Farm","Road","Pond","River","Well","Crate","Torch","Bridge"]
+const STEP = 4
+var map_size := 256
+var biome := "Plains"
+var seed_id := 42
+var edits := {}
+var objects := []
+var terrain_node: MeshInstance3D
+var props: Node3D
+var generated: Node3D
+
+func configure(value: int, size_value: int, biome_value: String) -> void:
+	seed_id=value
+	map_size=size_value
+	biome=biome_value
+	ground_noise.seed=value
+	ground_noise.frequency=0.018
+	rng.seed=value
+
+func build_map() -> void:
+	terrain_node=MeshInstance3D.new()
+	add_child(terrain_node)
+	props=Node3D.new()
+	props.name="PlacedObjects"
+	add_child(props)
+	generated=Node3D.new()
+	generated.name="NaturalScenery"
+	add_child(generated)
+	rebuild()
+
+func base_height(x: float,z: float) -> float:
+	var blend:=smoothstep(28,65,maxf(absf(x),absf(z)))
+	var amplitude:=9.0
+	if biome=="Highlands": amplitude=32
+	if biome=="Drylands": amplitude=14
+	if biome=="Riverlands": amplitude=5
+	if biome=="Coastal": amplitude=12
+	return ground_noise.get_noise_2d(x,z)*amplitude*blend
+
+func key(x: int,z: int) -> String:
+	return "%d,%d"%[x,z]
+
+func vertex_height(x: int,z: int) -> float:
+	return base_height(x,z)+float(edits.get(key(x,z),0.0))
+
+func height(x: float,z: float) -> float:
+	var ax:=floori(x/STEP)*STEP
+	var az:=floori(z/STEP)*STEP
+	var tx:=(x-ax)/STEP
+	var tz:=(z-az)/STEP
+	var a:=vertex_height(ax,az)
+	var b:=vertex_height(ax+STEP,az)
+	var c:=vertex_height(ax,az+STEP)
+	var d:=vertex_height(ax+STEP,az+STEP)
+	return a+(b-a)*tx+(c-a)*tz if tx+tz<=1.0 else d+(c-d)*(1-tx)+(b-d)*(1-tz)
+
+func rebuild_terrain() -> void:
+	var st:=SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var half:=map_size/2
+	for x in range(-half,half,STEP):
+		for z in range(-half,half,STEP):
+			var a:=Vector3(x,vertex_height(x,z),z)
+			var b:=Vector3(x+STEP,vertex_height(x+STEP,z),z)
+			var c:=Vector3(x,vertex_height(x,z+STEP),z+STEP)
+			var d:=Vector3(x+STEP,vertex_height(x+STEP,z+STEP),z+STEP)
+			for p in [a,b,c,b,d,c]:
+				st.set_uv(Vector2(p.x,p.z)*0.12)
+				var tint:=Color("#788d53") if biome!="Drylands" else Color("#b8a06b")
+				if biome=="Woodland": tint=Color("#536d43")
+				if biome=="Highlands": tint=tint.lerp(Color("#a5a29a"),smoothstep(3,12,p.y))
+				st.set_color(tint.darkened(0.12+0.10*ground_noise.get_noise_2d(p.x*3,p.z*3)))
+				st.add_vertex(p)
+	st.index()
+	st.generate_normals()
+	terrain_node.mesh=st.commit()
+	var m:=StandardMaterial3D.new()
+	m.vertex_color_use_as_albedo=true
+	m.roughness=1
+	terrain_node.material_override=m
+
+func clear_nodes(parent: Node) -> void:
+	for child in parent.get_children():
+		parent.remove_child(child)
+		child.queue_free()
+
+func rebuild() -> void:
+	rebuild_terrain()
+	clear_nodes(generated)
+	rng.seed=seed_id
+	var count:=clampi(map_size*2,180,1100)
+	var trunk_mesh:=CylinderMesh.new()
+	trunk_mesh.top_radius=0.14
+	trunk_mesh.bottom_radius=0.28
+	trunk_mesh.height=2.5
+	trunk_mesh.radial_segments=6
+	var trunks:=MultiMesh.new()
+	trunks.transform_format=MultiMesh.TRANSFORM_3D
+	trunks.mesh=trunk_mesh
+	if biome=="Woodland": count*=2
+	if biome=="Drylands": count/=4
+	var trunk_positions: Array[Vector3]=[]
+	for i in count:
+		var x:=rng.randf_range(-map_size/2+4,map_size/2-4)
+		var z:=rng.randf_range(-map_size/2+4,map_size/2-4)
+		if absf(x)<32 and absf(z)<32: continue
+		var mesh:=CylinderMesh.new()
+		mesh.top_radius=0.06
+		mesh.bottom_radius=1.4
+		mesh.height=4
+		mesh.radial_segments=7
+		var n:=MeshInstance3D.new()
+		n.mesh=mesh
+		n.material_override=mat("leaf")
+		n.position=Vector3(x,height(x,z)+3,z)
+		trunk_positions.append(Vector3(x,height(x,z)+1.25,z))
+		generated.add_child(n)
+	trunks.instance_count=trunk_positions.size()
+	for i in trunk_positions.size(): trunks.set_instance_transform(i,Transform3D(Basis.IDENTITY,trunk_positions[i]))
+	var trunk_nodes:=MultiMeshInstance3D.new()
+	trunk_nodes.multimesh=trunks
+	trunk_nodes.material_override=mat("wood")
+	generated.add_child(trunk_nodes)
+	rebuild_props()
+
+func sculpt(point: Vector2,radius: float,amount: float,mode: String) -> void:
+	var half:=map_size/2
+	var target:=height(point.x,point.y)
+	var next:=edits.duplicate()
+	for x in range(maxi(-half,floori((point.x-radius)/STEP)*STEP),mini(half,ceili((point.x+radius)/STEP)*STEP)+1,STEP):
+		for z in range(maxi(-half,floori((point.y-radius)/STEP)*STEP),mini(half,ceili((point.y+radius)/STEP)*STEP)+1,STEP):
+			var w:=1.0-smoothstep(0,radius,point.distance_to(Vector2(x,z)))
+			if w<=0: continue
+			var old:=vertex_height(x,z)
+			var h:=old
+			match mode:
+				"Raise": h+=amount*w
+				"Lower": h-=amount*w
+				"Flatten": h=lerpf(old,target,w)
+				"Smooth": h=lerpf(old,(vertex_height(x-STEP,z)+vertex_height(x+STEP,z)+vertex_height(x,z-STEP)+vertex_height(x,z+STEP))/4,w)
+			next[key(x,z)]=clampf(h-base_height(x,z),-40,40)
+	edits=next
+	rebuild()
+
+func place_asset(kind: String, point: Vector2, angle: float, scale_value: float) -> void:
+	objects.append({"kind":kind,"x":point.x,"z":point.y,"rotation":angle,"scale":scale_value})
+	rebuild_props()
+
+func rebuild_props() -> void:
+	clear_nodes(props)
+	for data in objects:
+		var root:=Node3D.new()
+		props.add_child(root)
+		var before:=get_child_count()
+		var kind:String=data.kind
+		match kind:
+			"Stone wall": wall(Vector3(0,2,0),Vector3(8,4,1.2))
+			"Palisade":
+				for i in range(-4,5): box(Vector3(i*0.8,1.5,0),Vector3(0.65,3,0.65),"wood")
+			"Tower": tower(Vector3.ZERO)
+			"Cottage": house(Vector3.ZERO,Vector3(9,3.5,7),false)
+			"Keep": house(Vector3.ZERO,Vector3(14,5.5,10),true)
+			"Gate":
+				for x in [-4.0,4.0]: box(Vector3(x,2.8,0),Vector3(2,5.6,2),"stone")
+				box(Vector3(0,5,0),Vector3(8,1,1.5),"wood")
+			"Tree": tree(Vector3.ZERO,1)
+			"Rock":
+				var mesh:=SphereMesh.new()
+				mesh.radial_segments=8
+				add_mesh(mesh,Vector3(0,0.6,0),Vector3(2,1,1.5),"stone")
+			"Farm":
+				box(Vector3(0,0.04,0),Vector3(12,0.08,10),"dirt")
+				for i in range(-4,5,2): box(Vector3(i,0.2,0),Vector3(1,0.4,9),"crop")
+			"Road": box(Vector3(0,0.08,0),Vector3(5,0.12,12),"path")
+			"Pond": water(Vector3(12,0.2,9))
+			"River": water(Vector3(7,0.2,24))
+			"Well":
+				var mesh:=CylinderMesh.new()
+				mesh.top_radius=1.2
+				mesh.bottom_radius=1.2
+				mesh.height=1
+				add_mesh(mesh,Vector3(0,0.5,0),Vector3.ONE,"stone")
+				for x in [-1.0,1.0]: box(Vector3(x,1.7,0),Vector3(0.2,2.4,0.2),"wood")
+				box(Vector3(0,3,0),Vector3(3,0.3,2),"roof")
+			"Crate": box(Vector3(0,0.6,0),Vector3(1.2,1.2,1.2),"wood")
+			"Torch":
+				box(Vector3(0,1.1,0),Vector3(0.2,2.2,0.2),"wood")
+				var light:=OmniLight3D.new()
+				light.light_color=Color("#ffb45b")
+				light.omni_range=8
+				light.position=Vector3(0,2.4,0)
+				root.add_child(light)
+			"Bridge":
+				box(Vector3(0,0.7,0),Vector3(5,0.4,12),"wood")
+				for x in [-2.2,2.2]: box(Vector3(x,1.5,0),Vector3(0.2,1.2,12),"wood")
+		while get_child_count()>before:
+			get_child(before).reparent(root,false)
+		root.position=Vector3(data.x,height(data.x,data.z),data.z)
+		root.rotation_degrees.y=data.rotation
+		root.scale=Vector3.ONE*float(data.scale)
+
+func water(size: Vector3) -> void:
+	var n:=box(Vector3(0,0.09,0),size,"grass")
+	var m:=StandardMaterial3D.new()
+	m.albedo_color=Color("#477c85")
+	m.roughness=0.22
+	n.material_override=m
+
+func snapshot() -> Dictionary:
+	return {"version":1,"seed":str(seed_id),"size":map_size,"biome":biome,"terrain":edits.duplicate(true),"objects":objects.duplicate(true)}
+
+static func valid(data: Variant) -> bool:
+	if not data is Dictionary or data.get("version")!=1 or not str(data.get("seed","")).is_valid_int(): return false
+	if not number(data.get("size")) or float(data.size)!=int(data.size) or int(data.size) not in SIZES or data.get("biome") not in BIOMES: return false
+	var t=data.get("terrain")
+	var o=data.get("objects")
+	if not t is Dictionary or not o is Array or t.size()>70000 or o.size()>500: return false
+	var half:float=float(data.size)/2
+	for k in t:
+		var p:=str(k).split(",")
+		if p.size()!=2 or not p[0].is_valid_int() or not p[1].is_valid_int(): return false
+		if abs(p[0].to_int())>half or abs(p[1].to_int())>half or p[0].to_int()%STEP!=0 or p[1].to_int()%STEP!=0: return false
+		if not number(t[k]) or absf(t[k])>40: return false
+	for obj in o:
+		if not obj is Dictionary or obj.get("kind") not in ASSETS: return false
+		for k in ["x","z","rotation","scale"]:
+			if not number(obj.get(k)): return false
+		if absf(obj.x)>half or absf(obj.z)>half or obj.scale<0.25 or obj.scale>4: return false
+	return true
+
+static func number(v: Variant) -> bool:
+	return (v is int or v is float) and is_finite(float(v))
+
+func restore(data: Dictionary) -> void:
+	configure(str(data.seed).to_int(),int(data.size),data.biome)
+	edits=data.terrain.duplicate(true)
+	objects=data.objects.duplicate(true)
+	rebuild()

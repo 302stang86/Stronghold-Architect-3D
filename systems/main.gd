@@ -1,9 +1,30 @@
 extends Node3D
 
+const MapEditor = preload("res://systems/medieval_map.gd")
 const Settlement = preload("res://systems/settlement.gd")
 const SETTINGS = "user://settings.cfg"
 const SAVE = "user://settlement.cfg"
 var world: Node3D
+var editor_world: Node3D
+var editor_panel: Control
+var editor_status: Label
+var editor_active := false
+var top_view := true
+var map_size_option: OptionButton
+var biome_option: OptionButton
+var tool_option: OptionButton
+var asset_option: OptionButton
+var brush_radius: SpinBox
+var brush_strength: SpinBox
+var asset_rotation: SpinBox
+var asset_scale: SpinBox
+var editor_seed: LineEdit
+var selected_object := -1
+var undo_maps: Array = []
+var redo_maps: Array = []
+var map_file: FileDialog
+var custom_map := {}
+var parked_camera := {}
 var camera: Camera3D
 var sun: DirectionalLight3D
 var ui: CanvasLayer
@@ -58,6 +79,7 @@ func _ready() -> void:
 	make_menu()
 	make_hud()
 	make_settings()
+	make_editor()
 	apply_settings()
 	new_world(42)
 	update_camera()
@@ -68,6 +90,8 @@ func _ready() -> void:
 		call_deferred("persistence_write")
 	elif "--persistence-read" in OS.get_cmdline_user_args():
 		call_deferred("persistence_read")
+	elif "--map-test" in OS.get_cmdline_user_args():
+		call_deferred("map_test")
 
 func label(parent: Node,text_value: String, size: int=18) -> Label:
 	var l:=Label.new()
@@ -102,13 +126,13 @@ func panel_at(x: float,y: float,w: float,h: float) -> PanelContainer:
 	return p
 
 func make_menu() -> void:
-	menu=panel_at(28,65,410,490)
+	menu=panel_at(28,35,410,490)
 	var v:=VBoxContainer.new()
 	v.add_theme_constant_override("separation",12)
 	menu.add_child(v)
 	label(v,"STRONGHOLD",38)
 	label(v,"ARCHITECT 3D",30)
-	label(v,"FOUNDATION ALPHA  •  v0.01.1",14)
+	label(v,"FOUNDATION ALPHA  •  v0.10",14)
 	label(v,"Establish your medieval settlement.",17)
 	label(v,"World seed",16)
 	seed_input=LineEdit.new()
@@ -118,6 +142,7 @@ func make_menu() -> void:
 	button(v,"New settlement",start_from_seed)
 	button(v,"Resume current settlement",resume)
 	load_button=button(v,"Load saved settlement",load_game)
+	button(v,"Map editor",open_editor)
 	button(v,"Settings",open_settings)
 	button(v,"Exit game",func(): get_tree().quit())
 	status=label(v,"Offline • Native Godot",14)
@@ -193,6 +218,7 @@ func open_settings() -> void:
 	settings_panel.show()
 
 func new_world(value: int) -> void:
+	custom_map={}
 	if is_instance_valid(world):
 		remove_child(world)
 		world.queue_free()
@@ -225,7 +251,8 @@ func feedback(message: String, success: bool) -> void:
 
 func save_game() -> void:
 	var snapshot:=ConfigFile.new()
-	snapshot.set_value("settlement","version",2)
+	snapshot.set_value("settlement","version",3 if not custom_map.is_empty() else 2)
+	if not custom_map.is_empty(): snapshot.set_value("settlement","map",custom_map)
 	snapshot.set_value("settlement","seed",current_seed)
 	snapshot.set_value("settlement","day_seconds",day_seconds)
 	snapshot.set_value("settlement","speed",speed)
@@ -258,6 +285,8 @@ func load_game() -> void:
 			return
 		recovered=true
 	new_world(snapshot.get_value("settlement","seed"))
+	if snapshot.get_value("settlement","version")==3:
+		install_custom_map(snapshot.get_value("settlement","map"))
 	day_seconds=float(snapshot.get_value("settlement","day_seconds"))
 	focus=snapshot.get_value("camera","focus")
 	yaw=float(snapshot.get_value("camera","yaw"))
@@ -272,7 +301,8 @@ func load_game() -> void:
 	feedback(("Backup restored" if recovered else "Settlement loaded")+" • Seed %d • Press Space to resume"%current_seed,true)
 
 func read_valid(snapshot: ConfigFile,path: String) -> bool:
-	if snapshot.load(path)!=OK or snapshot.get_value("settlement","version",0) not in [1,2]: return false
+	if snapshot.load(path)!=OK or snapshot.get_value("settlement","version",0) not in [1,2,3]: return false
+	if snapshot.get_value("settlement","version")==3 and not MapEditor.valid(snapshot.get_value("settlement","map",null)): return false
 	var saved_seed= snapshot.get_value("settlement","seed",null)
 	var seconds= snapshot.get_value("settlement","day_seconds",null)
 	var pos= snapshot.get_value("camera","focus",null)
@@ -302,10 +332,21 @@ func show_menu() -> void:
 	load_button.disabled=not FileAccess.file_exists(save_path) and not FileAccess.file_exists(save_path+".bak")
 
 func update_camera() -> void:
+	camera.far=2500 if editor_active else 1000
+	if editor_active and top_view:
+		camera.projection=Camera3D.PROJECTION_ORTHOGONAL
+		camera.size=distance
+		camera.position=focus+Vector3(0,200,0)
+		camera.look_at(focus,Vector3.FORWARD)
+		return
+	camera.projection=Camera3D.PROJECTION_PERSPECTIVE
 	camera.position=focus+Vector3(sin(yaw)*distance*0.75,distance*0.80,cos(yaw)*distance*0.75)
 	camera.look_at(focus)
 
 func _unhandled_input(event: InputEvent) -> void:
+	if editor_active:
+		editor_input(event)
+		return
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_ESCAPE:
 		if settings_panel.visible: settings_panel.hide(); menu.show()
 		elif running: show_menu()
@@ -323,7 +364,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			paused=false
 
 func _process(delta: float) -> void:
-	if not running: return
+	if not running and not editor_active: return
 	var dir:=Vector3.ZERO
 	if Input.is_physical_key_pressed(KEY_W): dir.z-=1
 	if Input.is_physical_key_pressed(KEY_S): dir.z+=1
@@ -331,10 +372,12 @@ func _process(delta: float) -> void:
 	if Input.is_physical_key_pressed(KEY_D): dir.x+=1
 	if Input.is_physical_key_pressed(KEY_Q): yaw+=delta
 	if Input.is_physical_key_pressed(KEY_E): yaw-=delta
-	focus+=dir.normalized().rotated(Vector3.UP,yaw)*delta*distance*0.6
-	focus.x=clampf(focus.x,-120,120)
-	focus.z=clampf(focus.z,-120,120)
+	focus+=dir.normalized().rotated(Vector3.UP,0.0 if editor_active and top_view else yaw)*delta*distance*0.6
+	var limit: float = editor_world.map_size/2.0 if editor_active else float(custom_map.get("size",256))/2.0
+	focus.x=clampf(focus.x,-limit,limit)
+	focus.z=clampf(focus.z,-limit,limit)
 	update_camera()
+	if editor_active: return
 	if not paused: day_seconds+=delta*speed
 	clock_label.text=clock_text()
 
@@ -391,4 +434,277 @@ func persistence_read() -> void:
 	for suffix in ["",".bak",".tmp"]:
 		DirAccess.remove_absolute(save_path+suffix)
 	print("PERSISTENCE_READ_PASS")
+	get_tree().quit()
+
+func choice(parent: Node,items: Array) -> OptionButton:
+	var o:=OptionButton.new()
+	for item in items: o.add_item(str(item))
+	parent.add_child(o)
+	return o
+
+func spin(parent: Node,caption: String,lo: float,hi: float,step: float,val: float) -> SpinBox:
+	label(parent,caption,14)
+	var s:=SpinBox.new()
+	s.min_value=lo
+	s.max_value=hi
+	s.step=step
+	s.value=val
+	parent.add_child(s)
+	return s
+
+func make_editor() -> void:
+	editor_panel=panel_at(8,8,276,690)
+	var shell:=VBoxContainer.new()
+	editor_panel.add_child(shell)
+	editor_status=label(shell,"Click terrain to edit.",14)
+	editor_status.custom_minimum_size=Vector2(220,48)
+	editor_status.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	var scroll:=ScrollContainer.new()
+	scroll.custom_minimum_size=Vector2(240,565)
+	scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	shell.add_child(scroll)
+	var v:=VBoxContainer.new()
+	v.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	scroll.add_child(v)
+	label(v,"MEDIEVAL MAP EDITOR",19)
+	editor_seed=LineEdit.new()
+	editor_seed.text="42"
+	v.add_child(editor_seed)
+	map_size_option=choice(v,["256 m","512 m","1024 m"])
+	biome_option=choice(v,MapEditor.BIOMES)
+	button(v,"Generate new map",generate_editor)
+	button(v,"Top-down / 3D",func(): top_view=not top_view; update_camera())
+	tool_option=choice(v,["Place","Select","Raise","Lower","Smooth","Flatten"])
+	asset_option=choice(v,MapEditor.ASSETS)
+	brush_radius=spin(v,"Brush radius (m)",4,40,4,12)
+	brush_strength=spin(v,"Brush strength (m)",0.5,6,0.5,1.5)
+	asset_rotation=spin(v,"Rotation (degrees)",0,360,15,0)
+	asset_scale=spin(v,"Scale",0.25,4,0.25,1)
+	button(v,"Apply selected rotation / scale",apply_selected)
+	button(v,"Move selected (next click)",func(): tool_option.select(1); editor_status.text="Right-click terrain to move selected.")
+	button(v,"Delete selected",delete_selected)
+	var row:=HBoxContainer.new()
+	v.add_child(row)
+	button(row,"Undo",undo_map)
+	button(row,"Redo",redo_map)
+	button(v,"Save map / Export JSON",func(): map_file.file_mode=FileDialog.FILE_MODE_SAVE_FILE; map_file.current_file="medieval-map.json"; map_file.popup_centered_ratio(0.7))
+	button(v,"Load map / Import JSON",func(): map_file.file_mode=FileDialog.FILE_MODE_OPEN_FILE; map_file.popup_centered_ratio(0.7))
+	button(v,"Preview as settlement",play_editor)
+	button(v,"Return to menu",close_editor)
+	map_file=FileDialog.new()
+	map_file.access=FileDialog.ACCESS_FILESYSTEM
+	map_file.add_filter("*.json","Medieval map")
+	map_file.file_selected.connect(map_file_selected)
+	ui.add_child(map_file)
+	editor_panel.hide()
+
+func open_editor() -> void:
+	parked_camera={"focus":focus,"yaw":yaw,"distance":distance}
+	running=false
+	menu.hide()
+	hud.hide()
+	settings_panel.hide()
+	world.hide()
+	editor_active=true
+	editor_panel.show()
+	if not is_instance_valid(editor_world): generate_editor()
+	else: editor_world.show()
+	focus=Vector3.ZERO
+	distance=100
+	update_camera()
+
+func generate_editor() -> void:
+	if not editor_seed.text.is_valid_int():
+		editor_status.text="Enter an integer seed."
+		return
+	if is_instance_valid(editor_world): remove_child(editor_world); editor_world.queue_free()
+	editor_world=MapEditor.new()
+	add_child(editor_world)
+	editor_world.configure(editor_seed.text.to_int(),MapEditor.SIZES[map_size_option.selected],MapEditor.BIOMES[biome_option.selected])
+	editor_world.build_map()
+	editor_world.place_asset("Keep",Vector2(0,-10),0,1)
+	editor_world.place_asset("Cottage",Vector2(-12,7),0,1)
+	editor_world.place_asset("Farm",Vector2(20,8),0,1)
+	if editor_world.biome=="Riverlands": editor_world.place_asset("River",Vector2(45,0),0,3)
+	if editor_world.biome=="Coastal": editor_world.place_asset("Pond",Vector2(65,0),0,4)
+	undo_maps.clear()
+	redo_maps.clear()
+	selected_object=-1
+	editor_status.text="Generated %s • %d m"%[editor_world.biome,editor_world.map_size]
+	focus=Vector3.ZERO
+	distance=100
+	update_camera()
+
+func close_editor() -> void:
+	editor_active=false
+	editor_panel.hide()
+	editor_world.hide()
+	world.show()
+	focus=parked_camera.get("focus",Vector3.ZERO)
+	yaw=parked_camera.get("yaw",0.65)
+	distance=parked_camera.get("distance",72.0)
+	update_camera()
+	show_menu()
+
+func remember_map() -> void:
+	undo_maps.append(editor_world.snapshot())
+	if undo_maps.size()>20: undo_maps.pop_front()
+	redo_maps.clear()
+
+func undo_map() -> void:
+	if undo_maps.is_empty(): return
+	redo_maps.append(editor_world.snapshot())
+	editor_world.restore(undo_maps.pop_back())
+	selected_object=-1
+	editor_status.text="Undone"
+
+func redo_map() -> void:
+	if redo_maps.is_empty(): return
+	undo_maps.append(editor_world.snapshot())
+	editor_world.restore(redo_maps.pop_back())
+	selected_object=-1
+	editor_status.text="Redone"
+
+func apply_selected() -> void:
+	if selected_object<0 or selected_object>=editor_world.objects.size(): return
+	remember_map()
+	editor_world.objects[selected_object].rotation=asset_rotation.value
+	editor_world.objects[selected_object].scale=asset_scale.value
+	editor_world.rebuild_props()
+
+func delete_selected() -> void:
+	if selected_object<0 or selected_object>=editor_world.objects.size(): return
+	remember_map()
+	editor_world.objects.remove_at(selected_object)
+	editor_world.rebuild_props()
+	selected_object=-1
+	editor_status.text="Object removed"
+
+func editor_input(e: InputEvent) -> void:
+	if e is InputEventKey and e.pressed and not e.echo:
+		if e.keycode==KEY_ESCAPE: close_editor()
+		elif e.keycode==KEY_TAB: top_view=not top_view; update_camera()
+		elif e.keycode==KEY_DELETE: delete_selected()
+		elif e.ctrl_pressed and e.keycode==KEY_Z: undo_map()
+		elif e.ctrl_pressed and e.keycode==KEY_Y: redo_map()
+	if not e is InputEventMouseButton or not e.pressed: return
+	if e.button_index==MOUSE_BUTTON_WHEEL_UP or e.button_index==MOUSE_BUTTON_WHEEL_DOWN:
+		distance=clampf(distance+(10 if e.button_index==MOUSE_BUTTON_WHEEL_DOWN else -10),18,editor_world.map_size*1.2)
+		update_camera()
+		return
+	if e.button_index not in [MOUSE_BUTTON_LEFT,MOUSE_BUTTON_RIGHT]: return
+	var origin:=camera.project_ray_origin(e.position)
+	var ray:=camera.project_ray_normal(e.position)
+	if absf(ray.y)<0.01: return
+	var p:=origin+ray*(-origin.y/ray.y)
+	for i in range(4):
+		p=origin+ray*((editor_world.height(p.x,p.z)-origin.y)/ray.y)
+	var pt:=Vector2(snappedf(p.x,1),snappedf(p.z,1))
+	if maxf(absf(pt.x),absf(pt.y))>editor_world.map_size/2.0: return
+	var mode:=tool_option.get_item_text(tool_option.selected)
+	if mode=="Select":
+		if e.button_index==MOUSE_BUTTON_RIGHT and selected_object>=0:
+			remember_map()
+			editor_world.objects[selected_object].x=pt.x
+			editor_world.objects[selected_object].z=pt.y
+			editor_world.rebuild_props()
+			return
+		selected_object=-1
+		var closest:=8.0
+		for i in editor_world.objects.size():
+			var o:Dictionary=editor_world.objects[i]
+			var d:=pt.distance_to(Vector2(o.x,o.z))
+			if d<closest: closest=d; selected_object=i
+		if selected_object>=0:
+			var o:Dictionary=editor_world.objects[selected_object]
+			asset_rotation.value=o.rotation
+			asset_scale.value=o.scale
+			editor_status.text="Selected: %s #%d"%[o.kind,selected_object+1]
+		else: editor_status.text="No object selected."
+	elif e.button_index==MOUSE_BUTTON_LEFT:
+		if mode=="Place" and editor_world.objects.size()>=500: return
+		remember_map()
+		if mode=="Place":
+			editor_world.place_asset(asset_option.get_item_text(asset_option.selected),pt,asset_rotation.value,asset_scale.value)
+			selected_object=editor_world.objects.size()-1
+			editor_status.text="Placed "+asset_option.get_item_text(asset_option.selected)
+		else:
+			editor_world.sculpt(pt,brush_radius.value,brush_strength.value,mode)
+			editor_status.text=mode+" terrain"
+
+func map_file_selected(path: String) -> void:
+	if map_file.file_mode==FileDialog.FILE_MODE_SAVE_FILE:
+		var f:=FileAccess.open(path,FileAccess.WRITE)
+		if f==null: editor_status.text="Could not save file."; return
+		f.store_string(JSON.stringify(editor_world.snapshot(),"  "))
+		f.close()
+		editor_status.text="Map saved: "+path.get_file()
+	else:
+		if not FileAccess.file_exists(path): return
+		var f:=FileAccess.open(path,FileAccess.READ)
+		if f==null or f.get_length()>12000000: editor_status.text="Invalid map file."; return
+		var data=JSON.parse_string(f.get_as_text())
+		f.close()
+		if not MapEditor.valid(data): editor_status.text="Invalid or unsupported map."; return
+		remember_map()
+		editor_world.restore(data)
+		editor_seed.text=data.seed
+		map_size_option.select(MapEditor.SIZES.find(int(data.size)))
+		biome_option.select(MapEditor.BIOMES.find(data.biome))
+		selected_object=-1
+		editor_status.text="Map imported."
+
+func install_custom_map(data: Dictionary) -> void:
+	remove_child(world)
+	world.queue_free()
+	world=MapEditor.new()
+	add_child(world)
+	world.configure(str(data.seed).to_int(),int(data.size),data.biome)
+	world.build_map()
+	world.restore(data)
+	custom_map=data.duplicate(true)
+	current_seed=str(data.seed).to_int()
+
+func play_editor() -> void:
+	var data:Dictionary=editor_world.snapshot()
+	close_editor()
+	new_world(str(data.seed).to_int())
+	install_custom_map(data)
+	resume()
+	feedback("Custom map preview • Save settlement to keep it",true)
+
+func map_test() -> void:
+	open_editor()
+	assert(editor_active and MapEditor.valid(editor_world.snapshot()))
+	var old:float=editor_world.height(0,0)
+	remember_map()
+	editor_world.sculpt(Vector2.ZERO,12,3,"Raise")
+	assert(editor_world.height(0,0)>old+2)
+	undo_map()
+	assert(is_equal_approx(editor_world.height(0,0),old))
+	redo_map()
+	assert(editor_world.height(0,0)>old+2)
+	editor_world.place_asset("Tower",Vector2(30,30),90,1.5)
+	var snap:Dictionary=editor_world.snapshot()
+	var parsed=JSON.parse_string(JSON.stringify(snap))
+	assert(MapEditor.valid(parsed))
+	play_editor()
+	assert(custom_map.objects.size()==4)
+	save_path="user://map_test.cfg"
+	save_game()
+	new_world(42)
+	load_game()
+	assert(custom_map.objects.size()==4 and world.height(0,0)>old+2)
+	for suffix in ["",".bak",".tmp"]: DirAccess.remove_absolute(save_path+suffix)
+	var probe=MapEditor.new()
+	add_child(probe)
+	probe.configure(99,512,"Highlands")
+	probe.build_map()
+	for i in MapEditor.ASSETS.size(): probe.place_asset(MapEditor.ASSETS[i],Vector2(i*8-60,40),15,1)
+	assert(MapEditor.valid(probe.snapshot()) and probe.props.get_child_count()==MapEditor.ASSETS.size())
+	probe.configure(99,1024,"Coastal")
+	probe.rebuild()
+	assert(probe.terrain_node.mesh.get_surface_count()==1)
+	probe.queue_free()
+	print("MAP_EDITOR_PASS")
 	get_tree().quit()
