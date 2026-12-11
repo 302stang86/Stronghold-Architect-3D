@@ -1,10 +1,21 @@
 extends Node3D
 
+const Construction = preload("res://systems/construction.gd")
 const MapEditor = preload("res://systems/medieval_map.gd")
 const Settlement = preload("res://systems/settlement.gd")
 const SETTINGS = "user://settings.cfg"
 const SAVE = "user://settlement.cfg"
 var world: Node3D
+var construction: Node3D
+var construction_panel: Control
+var construction_status: Label
+var construction_resources: Label
+var part_picker: OptionButton
+var level_picker: OptionButton
+var side_picker: OptionButton
+var room_picker: OptionButton
+var build_action: OptionButton
+var building := false
 var editor_world: Node3D
 var editor_panel: Control
 var editor_status: Label
@@ -80,6 +91,7 @@ func _ready() -> void:
 	make_hud()
 	make_settings()
 	make_editor()
+	make_construction()
 	apply_settings()
 	new_world(42)
 	update_camera()
@@ -92,6 +104,8 @@ func _ready() -> void:
 		call_deferred("persistence_read")
 	elif "--map-test" in OS.get_cmdline_user_args():
 		call_deferred("map_test")
+	elif "--construction-test" in OS.get_cmdline_user_args():
+		call_deferred("construction_test")
 
 func label(parent: Node,text_value: String, size: int=18) -> Label:
 	var l:=Label.new()
@@ -132,7 +146,7 @@ func make_menu() -> void:
 	menu.add_child(v)
 	label(v,"STRONGHOLD",38)
 	label(v,"ARCHITECT 3D",30)
-	label(v,"FOUNDATION ALPHA  •  v0.10.1",14)
+	label(v,"FOUNDATION ALPHA  •  v0.20",14)
 	label(v,"Establish your medieval settlement.",17)
 	label(v,"World seed",16)
 	seed_input=LineEdit.new()
@@ -160,6 +174,7 @@ func make_hud() -> void:
 	top.add_child(row)
 	label(row,"STRONGHOLD  /  FOUNDATION",17)
 	clock_label=label(row,"Day 1  •  08:00",17)
+	button(row,"Build (B)",toggle_construction)
 	button(row,"Menu",show_menu)
 	var bottom:=panel_at(14,550,700,125)
 	bottom.reparent(hud)
@@ -225,6 +240,7 @@ func new_world(value: int) -> void:
 	world=Settlement.new()
 	add_child(world)
 	world.build(value)
+	reset_construction()
 	current_seed=value
 	focus=Vector3.ZERO
 	yaw=0.65
@@ -251,7 +267,8 @@ func feedback(message: String, success: bool) -> void:
 
 func save_game() -> void:
 	var snapshot:=ConfigFile.new()
-	snapshot.set_value("settlement","version",3 if not custom_map.is_empty() else 2)
+	snapshot.set_value("settlement","version",4)
+	snapshot.set_value("settlement","construction",construction.snapshot())
 	if not custom_map.is_empty(): snapshot.set_value("settlement","map",custom_map)
 	snapshot.set_value("settlement","seed",current_seed)
 	snapshot.set_value("settlement","day_seconds",day_seconds)
@@ -285,8 +302,10 @@ func load_game() -> void:
 			return
 		recovered=true
 	new_world(snapshot.get_value("settlement","seed"))
-	if snapshot.get_value("settlement","version")==3:
+	if snapshot.has_section_key("settlement","map"):
 		install_custom_map(snapshot.get_value("settlement","map"))
+	if snapshot.get_value("settlement","version")==4:
+		construction.restore(snapshot.get_value("settlement","construction"))
 	day_seconds=float(snapshot.get_value("settlement","day_seconds"))
 	focus=snapshot.get_value("camera","focus")
 	yaw=float(snapshot.get_value("camera","yaw"))
@@ -301,8 +320,9 @@ func load_game() -> void:
 	feedback(("Backup restored" if recovered else "Settlement loaded")+" • Seed %d • Press Space to resume"%current_seed,true)
 
 func read_valid(snapshot: ConfigFile,path: String) -> bool:
-	if snapshot.load(path)!=OK or snapshot.get_value("settlement","version",0) not in [1,2,3]: return false
-	if snapshot.get_value("settlement","version")==3 and not MapEditor.valid(snapshot.get_value("settlement","map",null)): return false
+	if snapshot.load(path)!=OK or snapshot.get_value("settlement","version",0) not in [1,2,3,4]: return false
+	if snapshot.get_value("settlement","version")==4 and not Construction.valid(snapshot.get_value("settlement","construction",null)): return false
+	if (snapshot.get_value("settlement","version")==3 or snapshot.has_section_key("settlement","map")) and not MapEditor.valid(snapshot.get_value("settlement","map",null)): return false
 	var saved_seed= snapshot.get_value("settlement","seed",null)
 	var seconds= snapshot.get_value("settlement","day_seconds",null)
 	var pos= snapshot.get_value("camera","focus",null)
@@ -325,6 +345,8 @@ func resume() -> void:
 	hud.show()
 
 func show_menu() -> void:
+	building=false
+	construction_panel.hide()
 	running=false
 	hud.hide()
 	settings_panel.hide()
@@ -352,6 +374,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif running: show_menu()
 		else: resume()
 	if not running: return
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_B:
+		toggle_construction()
+		return
+	if building and event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_LEFT:
+		construction_click(event.position)
+		return
 	if event is InputEventMouseButton and event.pressed:
 		if event.button_index==MOUSE_BUTTON_WHEEL_UP: distance=clampf(distance-7,18,155)
 		if event.button_index==MOUSE_BUTTON_WHEEL_DOWN: distance=clampf(distance+7,18,155)
@@ -662,6 +690,7 @@ func install_custom_map(data: Dictionary) -> void:
 	world.configure(str(data.seed).to_int(),int(data.size),data.biome)
 	world.build_map()
 	world.restore(data)
+	reset_construction()
 	custom_map=data.duplicate(true)
 	current_seed=str(data.seed).to_int()
 
@@ -707,4 +736,87 @@ func map_test() -> void:
 	assert(probe.terrain_node.mesh.get_surface_count()==1)
 	probe.queue_free()
 	print("MAP_EDITOR_PASS")
+	get_tree().quit()
+
+func reset_construction() -> void:
+	if is_instance_valid(construction): construction.queue_free()
+	construction=Construction.new()
+	world.add_child(construction)
+	construction.setup(world)
+	if is_instance_valid(construction_resources): refresh_construction("Ready")
+
+func make_construction() -> void:
+	construction_panel=panel_at(950,90,320,520)
+	var v:=VBoxContainer.new()
+	construction_panel.add_child(v)
+	label(v,"CASTLE CONSTRUCTION",20)
+	construction_resources=label(v,"",16)
+	label(v,"Part",14)
+	part_picker=choice(v,Construction.PIECES)
+	part_picker.item_selected.connect(func(_i): refresh_construction("Cost: %d wood / %d stone"%Construction.COSTS[part_picker.get_item_text(part_picker.selected)]))
+	label(v,"Floor / story",14)
+	level_picker=choice(v,["Ground","Second","Third","Fourth"])
+	label(v,"Wall side / stair direction",14)
+	side_picker=choice(v,["North","East","South","West"])
+	label(v,"Action",14)
+	build_action=choice(v,["Build","Remove","Assign room"])
+	label(v,"Room purpose",14)
+	room_picker=choice(v,Construction.ROOMS)
+	button(v,"Show selected floor and below",func(): construction.shown_floor=level_picker.selected; construction.rebuild())
+	button(v,"Show all floors",func(): construction.shown_floor=4; construction.rebuild())
+	button(v,"Close construction",toggle_construction)
+	construction_status=label(v,"Click a grid cell to build.",14)
+	construction_status.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	construction_panel.hide()
+
+func toggle_construction() -> void:
+	if not running:return
+	building=not building
+	construction_panel.visible=building
+	refresh_construction("Click terrain to build on a 4 m grid.")
+
+func refresh_construction(message:String) -> void:
+	construction_resources.text="Wood %d  |  Stone %d  |  Gold %d"%[construction.wood,construction.stone,construction.gold]
+	construction_status.text=message
+
+func construction_click(screen:Vector2) -> void:
+	var origin:=camera.project_ray_origin(screen)
+	var ray:=camera.project_ray_normal(screen)
+	if absf(ray.y)<0.01:return
+	var elevation:float=level_picker.selected*Construction.STORY
+	var p:=origin+ray*((elevation-origin.y)/ray.y)
+	for i in 4:p=origin+ray*((world.height(p.x,p.z)+elevation-origin.y)/ray.y)
+	var x:=roundi(p.x/Construction.STEP)
+	var z:=roundi(p.z/Construction.STEP)
+	var kind:=part_picker.get_item_text(part_picker.selected)
+	var error:String
+	match build_action.selected:
+		0:error=construction.build_piece(kind,x,z,level_picker.selected,side_picker.selected)
+		1:error=construction.remove_piece(x,z,level_picker.selected,kind,side_picker.selected)
+		_:error=construction.assign_room(x,z,level_picker.selected,room_picker.get_item_text(room_picker.selected))
+	refresh_construction("Completed at %d, %d"%[x,z] if error.is_empty() else error)
+
+func construction_test() -> void:
+	new_world(42)
+	resume()
+	toggle_construction()
+	assert(building and construction_panel.visible)
+	assert(construction.build_piece("Stone wall",10,10,0,0)!="")
+	assert(construction.build_piece("Wood floor",10,10,0,0)=="")
+	for side in 4: assert(construction.build_piece("Wood wall" if side!=2 else "Doorway",10,10,0,side)=="")
+	assert(construction.enclosed(10,10,0))
+	assert(construction.assign_room(10,10,0,"Bedroom")=="")
+	assert(construction.build_piece("Wood floor",10,10,1,0)=="")
+	assert(construction.build_piece("Stairs",10,10,0,0)=="")
+	assert(construction.remove_piece(10,10,0,"Wood floor",0)!="")
+	var data:Dictionary=construction.snapshot()
+	save_path="user://construction_test.cfg"
+	save_game()
+	new_world(123)
+	load_game()
+	assert(construction.snapshot()==data)
+	assert(construction.remove_piece(10,10,0,"Wood wall",0)=="")
+	assert(construction.rooms.is_empty())
+	for suffix in ["",".bak",".tmp"]:DirAccess.remove_absolute(save_path+suffix)
+	print("CONSTRUCTION_PASS")
 	get_tree().quit()
