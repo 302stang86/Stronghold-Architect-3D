@@ -114,6 +114,7 @@ func snapshot()->Dictionary:
 static func valid(d:Variant)->bool:
 	if not d is Dictionary or d.get("version")!=1 or not d.get("profiles") is Array or d.profiles.size()<1 or d.profiles.size()>75:return false
 	for p in d.profiles:
+		if p is Dictionary and p.has("weapon_bonus") and (not p.weapon_bonus is int or p.weapon_bonus<0 or p.weapon_bonus>5):return false
 		if not p is Dictionary or not p.get("name") is String or p.name.length()>40:return false
 		if p.get("role") not in ROLES or p.get("outfit") not in OUTFITS or p.get("hair") not in HAIR or p.get("color") not in COLORS or p.get("personality") not in PERSONALITIES:return false
 		if p.get("job") not in ["Automatic","Hold","Patrol","Rest","Work"]:return false
@@ -186,6 +187,7 @@ func recruit()->bool:
 		if profiles[j].health<=0:i=j;break
 	if i>=75:return false
 	var p:Dictionary=profiles[0].duplicate(true)
+	p.erase("weapon_bonus")
 	p.merge({"name":"Settler %02d"%(i+1),"role":"Worker","outfit":"Tunic","hair":"Short","color":COLORS[i%COLORS.size()],"height":1.0,"width":1.0,"skin":i%3,"personality":"Calm","health":100.0,"energy":100.0,"hunger":80.0,"morale":80.0,"x":-8.0+float(i%10)*1.5,"z":12.0,"job":"Automatic"},true)
 	if i<profiles.size():
 		profiles[i]=p;update_model(i);targets[i]=Vector2(p.x,p.z)

@@ -1,5 +1,17 @@
 extends Node3D
 
+const Dungeons = preload("res://systems/dungeons.gd")
+var dungeons:Node3D
+var dungeon_panel:Control
+var dungeon_hud:Control
+var dungeon_info:Label
+var dungeon_status:Label
+var dungeon_choice:OptionButton
+var dungeon_party:ItemList
+var dungeon_parked:Dictionary={}
+var dungeon_hidden:Array[Node3D]=[]
+var dungeon_yaw:=0.0
+var dungeon_paused:=false
 const Gameplay = preload("res://systems/gameplay.gd")
 var gameplay:Node3D
 var gameplay_panel:Control
@@ -159,6 +171,7 @@ func _ready() -> void:
 	make_economy()
 	make_military()
 	make_gameplay()
+	make_dungeons()
 	selection_box=ColorRect.new();selection_box.color=Color(.5,.85,.4,.22);selection_box.mouse_filter=Control.MOUSE_FILTER_IGNORE;ui.add_child(selection_box);selection_box.hide()
 	# Older regression tests still exercise historical lower-level subsystems.
 	legacy_test=Array(OS.get_cmdline_user_args()).any(func(a):return a in ["--smoke-test","--persistence-write","--persistence-read","--map-test","--construction-test","--resident-test","--economy-test","--military-test"])
@@ -182,6 +195,8 @@ func _ready() -> void:
 		call_deferred("economy_test")
 	elif "--military-test" in OS.get_cmdline_user_args():
 		call_deferred("military_test")
+	elif "--dungeon-test" in OS.get_cmdline_user_args():
+		call_deferred("dungeon_test")
 	elif "--siege-test" in OS.get_cmdline_user_args():
 		call_deferred("siege_test")
 	elif "--gameplay-test" in OS.get_cmdline_user_args():
@@ -226,7 +241,7 @@ func make_menu() -> void:
 	menu.add_child(v)
 	label(v,"STRONGHOLD",38)
 	label(v,"ARCHITECT 3D",30)
-	label(v,"SIEGE WARFARE  •  v0.70",14)
+	label(v,"DUNGEON EXPLORATION  •  v0.80",14)
 	label(v,"Establish your medieval settlement.",17)
 	label(v,"World seed",16)
 	seed_input=LineEdit.new()
@@ -254,12 +269,13 @@ func make_hud() -> void:
 	var row:=HBoxContainer.new()
 	row.add_theme_constant_override("separation",16)
 	top.add_child(row)
-	label(row,"STRONGHOLD  /  PHASE 7",17)
+	label(row,"STRONGHOLD  /  PHASE 8",17)
 	clock_label=label(row,"Day 1  •  08:00",17)
 	button(row,"Build (B)",toggle_construction)
 	button(row,"People (N)",toggle_residents)
 	button(row,"Economy (M)",toggle_economy)
 	button(row,"Military (K)",toggle_military)
+	button(row,"Dungeons (J)",open_dungeon_panel)
 	button(row,"Menu",show_menu)
 	var resource_panel:=panel_at(14,85,850,48)
 	resource_panel.reparent(hud)
@@ -335,6 +351,7 @@ func new_world(value: int) -> void:
 	reset_economy()
 	reset_military()
 	reset_gameplay(value,true)
+	reset_dungeons(value)
 	current_seed=value
 	focus=Vector3.ZERO
 	yaw=0.65
@@ -361,9 +378,12 @@ func feedback(message: String, success: bool) -> void:
 	load_button.disabled=not FileAccess.file_exists(save_path) and not FileAccess.file_exists(save_path+".bak")
 
 func save_game() -> void:
+	if is_instance_valid(dungeons) and dungeons.active>=0:
+		dungeon_status.text="Return to the settlement before saving.";return
 	var snapshot:=ConfigFile.new()
-	snapshot.set_value("settlement","version",9 if is_instance_valid(gameplay) else 7)
+	snapshot.set_value("settlement","version",10 if is_instance_valid(dungeons) else 9 if is_instance_valid(gameplay) else 7)
 	if is_instance_valid(gameplay):snapshot.set_value("settlement","gameplay",gameplay.snapshot())
+	if is_instance_valid(dungeons):snapshot.set_value("settlement","dungeons",dungeons.snapshot())
 	snapshot.set_value("settlement","military",military.snapshot())
 	snapshot.set_value("settlement","economy",economy.snapshot())
 	snapshot.set_value("settlement","residents",residents.snapshot())
@@ -416,6 +436,7 @@ func load_game() -> void:
 		else:
 			gameplay.jobs.clear()
 			gameplay.difficulty=1 if military.auto_raids else 0
+	if is_instance_valid(dungeons) and snapshot.get_value("settlement","version")>=10:dungeons.restore(snapshot.get_value("settlement","dungeons"))
 	day_seconds=float(snapshot.get_value("settlement","day_seconds"))
 	focus=snapshot.get_value("camera","focus")
 	yaw=float(snapshot.get_value("camera","yaw"))
@@ -430,7 +451,8 @@ func load_game() -> void:
 	feedback(("Backup restored" if recovered else "Settlement loaded")+" • Seed %d • Press Space to resume"%current_seed,true)
 
 func read_valid(snapshot: ConfigFile,path: String) -> bool:
-	if snapshot.load(path)!=OK or snapshot.get_value("settlement","version",0) not in [1,2,3,4,5,6,7,8,9]: return false
+	if snapshot.load(path)!=OK or snapshot.get_value("settlement","version",0) not in [1,2,3,4,5,6,7,8,9,10]: return false
+	if snapshot.get_value("settlement","version")>=10 and not Dungeons.valid(snapshot.get_value("settlement","dungeons",null)):return false
 	if snapshot.get_value("settlement","version")>=8 and not Gameplay.valid(snapshot.get_value("settlement","gameplay",null)): return false
 	if snapshot.get_value("settlement","version")>=7 and not Military.valid(snapshot.get_value("settlement","military",null)): return false
 	if snapshot.get_value("settlement","version")>=6 and not Economy.valid(snapshot.get_value("settlement","economy",null)): return false
@@ -459,6 +481,7 @@ func resume() -> void:
 	hud.show()
 
 func show_menu() -> void:
+	dungeon_panel.hide()
 	gameplay_panel.hide();template_mode=false
 	dragging_units=false;selection_box.hide()
 	military_panel.hide();rally_pending=false
@@ -492,6 +515,8 @@ func update_camera() -> void:
 	camera.look_at(focus)
 
 func _unhandled_input(event: InputEvent) -> void:
+	if is_instance_valid(dungeons) and dungeons.active>=0:
+		dungeon_input(event);return
 	if editor_active:
 		editor_input(event)
 		return
@@ -508,6 +533,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		if event.keycode==KEY_TAB and not direct_mode:
 			strategy_top=not strategy_top;update_camera();return
+		if event.keycode==KEY_J:open_dungeon_panel();return
 		if event.keycode==KEY_K: toggle_military(); return
 		if event.keycode==KEY_F and direct_mode:
 			if not paused:feedback(military.direct_attack(),true)
@@ -562,6 +588,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			paused=false
 
 func _process(delta: float) -> void:
+	if is_instance_valid(dungeons) and dungeons.active>=0:
+		process_dungeon(delta);return
 	if not running and not editor_active: return
 	var typing:=get_viewport().gui_get_focus_owner() is LineEdit
 	var dir:=Vector3.ZERO
@@ -890,6 +918,7 @@ func install_custom_map(data: Dictionary) -> void:
 	reset_economy()
 	reset_military()
 	reset_gameplay(str(data.seed).to_int(),true)
+	reset_dungeons(str(data.seed).to_int())
 	custom_map=data.duplicate(true)
 	current_seed=str(data.seed).to_int()
 
@@ -1100,6 +1129,7 @@ func apply_resident()->void:
 	feedback("Character profile updated",true)
 
 func toggle_residents()->void:
+	dungeon_panel.hide()
 	if not running:return
 	gameplay_panel.hide();template_mode=false
 	military_panel.hide();rally_pending=false
@@ -1187,6 +1217,7 @@ func make_economy()->void:
 	economy_panel.hide()
 
 func toggle_economy()->void:
+	dungeon_panel.hide()
 	if not running:return
 	gameplay_panel.hide();template_mode=false
 	military_panel.hide();rally_pending=false
@@ -1352,6 +1383,7 @@ func refresh_military_stats()->void:
 	military_stats.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 
 func toggle_military()->void:
+	dungeon_panel.hide()
 	if not running:return
 	gameplay_panel.hide();template_mode=false
 	if direct_mode:end_direct()
@@ -1490,6 +1522,7 @@ func make_gameplay()->void:
 	gameplay_panel.hide()
 
 func open_templates()->void:
+	dungeon_panel.hide()
 	if direct_mode:end_direct()
 	military_panel.hide();resident_panel.hide();economy_panel.hide();construction_panel.hide();building=false;rally_pending=false
 	gameplay_panel.show();site_idx=-1;template_mode=false
@@ -1557,6 +1590,10 @@ func refresh_site()->void:
 func world_click(e:InputEventMouseButton)->void:
 	var p:=strategy_point(e.position)
 	if not p.is_finite():return
+	if not template_mode and e.button_index==MOUSE_BUTTON_LEFT and is_instance_valid(dungeons):
+		for i in dungeons.entrances.size():
+			if p.distance_to(dungeons.entrances[i])<6:
+				dungeons.discover(i);open_dungeon_panel();dungeon_choice.select(i);refresh_dungeon_panel();return
 	if template_mode and e.button_index==MOUSE_BUTTON_LEFT:
 		var err:String=gameplay.place(template_picker.get_item_text(template_picker.selected),p,template_rotation.selected)
 		if err.is_empty():open_site(gameplay.sites.size()-1);gameplay_notice.text="Blueprint placed. Builders are on their way."
@@ -1736,3 +1773,170 @@ func siege_test()->void:
 	assert(gameplay.sites[engine].complete and military.enemies[0].kind!="Raider")
 	for suffix in ["",".bak",".tmp"]:DirAccess.remove_absolute(save_path+suffix)
 	print("SIEGE_PASS");get_tree().quit()
+
+func reset_dungeons(seed_value:int)->void:
+	dungeons=null;dungeon_panel.hide();dungeon_hud.hide()
+	if legacy_test:return
+	dungeons=Dungeons.new();world.add_child(dungeons);dungeons.setup(world,residents,economy,seed_value)
+
+func make_dungeons()->void:
+	dungeon_panel=panel_at(895,140,370,510)
+	var v:=VBoxContainer.new();dungeon_panel.add_child(v)
+	label(v,"DUNGEON EXPEDITIONS",20)
+	dungeon_choice=choice(v,Dungeons.TIERS)
+	dungeon_choice.item_selected.connect(func(_i):refresh_dungeon_panel())
+	dungeon_info=label(v,"",15);dungeon_info.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	label(v,"Choose 1–4 residents (Ctrl-click)",14)
+	dungeon_party=ItemList.new();dungeon_party.select_mode=ItemList.SELECT_MULTI;dungeon_party.custom_minimum_size=Vector2(300,180);v.add_child(dungeon_party)
+	button(v,"Locate entrance",func():
+		if not is_instance_valid(dungeons):return
+		var p:Vector2=dungeons.entrances[dungeon_choice.selected]
+		focus=Vector3(p.x,world.height(p.x,p.y),p.y);distance=55;update_camera())
+	button(v,"Enter discovered dungeon",enter_dungeon)
+	button(v,"Close",func():dungeon_panel.hide())
+	dungeon_panel.hide()
+	dungeon_hud=panel_at(14,14,740,125)
+	var dh:=VBoxContainer.new();dungeon_hud.add_child(dh)
+	label(dh,"UNDERGROUND EXPEDITION",20)
+	dungeon_status=label(dh,"",15);dungeon_status.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	var row:=HBoxContainer.new();dh.add_child(row)
+	button(row,"Attack (F)",func():if not dungeon_paused:dungeons.attack())
+	button(row,"Interact (E)",func():if not dungeon_paused:dungeons.status=dungeons.interact())
+	button(row,"Switch leader (Tab)",func():dungeons.switch_leader())
+	button(row,"Abandon expedition",func():leave_dungeon(false))
+	dungeon_hud.hide()
+
+func open_dungeon_panel()->void:
+	if not is_instance_valid(dungeons) or not running:return
+	if direct_mode:end_direct()
+	gameplay_panel.hide();military_panel.hide();resident_panel.hide();economy_panel.hide();construction_panel.hide();building=false;template_mode=false
+	dungeon_panel.show()
+	dungeon_party.clear()
+	for i in residents.profiles.size():
+		var p:Dictionary=residents.profiles[i]
+		if p.health<=0 or gameplay.jobs.get(i,{}).get("kind")=="train":continue
+		dungeon_party.add_item("%s • %s • %.0f HP"%[p.name,p.role,p.health]);dungeon_party.set_item_metadata(dungeon_party.item_count-1,i)
+		if i in gameplay.selected_ids and dungeon_party.get_selected_items().size()<4:dungeon_party.select(dungeon_party.item_count-1,false)
+	if dungeon_party.get_selected_items().is_empty() and dungeon_party.item_count>0:dungeon_party.select(0)
+	refresh_dungeon_panel()
+
+func refresh_dungeon_panel()->void:
+	if not is_instance_valid(dungeons):return
+	var i:=dungeon_choice.selected
+	if i<0:return
+	var r:Dictionary=dungeons.records[i]
+	dungeon_info.text=["Tier I — Easy","Tier II — Moderate","Tier III — Hard"][i]+"\n"+("Discovered" if r.discovered else "Undiscovered — locate, then click the entrance.")+"\nChests opened: %d • %s"%[r.opened.size(),"Guardian defeated" if r.cleared else "Guardian alive"]
+
+func enter_dungeon()->void:
+	var ids:Array=[]
+	for row in dungeon_party.get_selected_items():ids.append(dungeon_party.get_item_metadata(row))
+	var err:String=dungeons.begin(dungeon_choice.selected,ids)
+	if not err.is_empty():dungeon_info.text=err;return
+	dungeon_parked={"focus":focus,"yaw":yaw,"distance":distance,"paused":paused,"top":strategy_top}
+	dungeon_yaw=0;dungeon_paused=false
+	# The chamber is parented under the world. Hide every other visible world child.
+	dungeon_hidden.clear()
+	for child in world.get_children():
+		if child is Node3D and child!=dungeons and child.visible:child.hide();dungeon_hidden.append(child)
+	for child in dungeons.get_children():
+		if child is Node3D and child!=dungeons.chamber and child.visible:child.hide();dungeon_hidden.append(child)
+	hud.hide();dungeon_panel.hide();dungeon_hud.show()
+	process_dungeon(0)
+
+func dungeon_input(event:InputEvent)->void:
+	if event is InputEventKey and event.pressed and not event.echo:
+		match event.keycode:
+			KEY_F:
+				if not dungeon_paused:dungeons.attack()
+			KEY_E:
+				if not dungeon_paused:dungeons.status=dungeons.interact()
+			KEY_TAB:dungeons.switch_leader()
+			KEY_SPACE:dungeon_paused=not dungeon_paused
+			KEY_ESCAPE:dungeon_paused=not dungeon_paused
+			KEY_F5:dungeons.status="Return to settlement before saving."
+
+func process_dungeon(delta:float)->void:
+	var dir:=Vector2.ZERO
+	if Input.is_physical_key_pressed(KEY_W):dir.y-=1
+	if Input.is_physical_key_pressed(KEY_S):dir.y+=1
+	if Input.is_physical_key_pressed(KEY_A):dir.x-=1
+	if Input.is_physical_key_pressed(KEY_D):dir.x+=1
+	if Input.is_physical_key_pressed(KEY_Q):dungeon_yaw+=delta
+	if Input.is_physical_key_pressed(KEY_R):dungeon_yaw-=delta
+	if not dungeon_paused:dungeons.tick(delta,dir.rotated(-dungeon_yaw))
+	if dungeons.exit_requested:
+		leave_dungeon(dungeons.party.any(func(i):return residents.profiles[i].health>0));return
+	var p:Vector3=dungeons.leader_world()
+	camera.projection=Camera3D.PROJECTION_PERSPECTIVE;camera.position=p+Vector3(sin(dungeon_yaw)*8,11,cos(dungeon_yaw)*8);camera.look_at(p+Vector3.UP)
+	var profile:Dictionary=residents.profiles[dungeons.party[dungeons.leader]]
+	dungeon_status.text="%s • %s • %.0f HP • Loot: %s\n%s%s"%[Dungeons.TIERS[dungeons.active],profile.name,profile.health,str(dungeons.pending),dungeons.status," • PAUSED" if dungeon_paused else ""]
+
+func leave_dungeon(bank:bool)->void:
+	var report:String=dungeons.finish(bank)
+	for child in dungeon_hidden:
+		if is_instance_valid(child):child.show()
+	dungeon_hidden.clear()
+	for i in residents.actors.size():
+		residents.actors[i].visible=residents.profiles[i].health>0
+	# Restore visibility of destroyed native groups, which must stay hidden.
+	for s in gameplay.sites:
+		if not str(s.native).is_empty():gameplay.set_native_state(s)
+	focus=dungeon_parked.get("focus",Vector3.ZERO);yaw=dungeon_parked.get("yaw",.65);distance=dungeon_parked.get("distance",72.0);paused=dungeon_parked.get("paused",false);strategy_top=dungeon_parked.get("top",false)
+	dungeon_hud.hide();hud.show();update_camera();refresh_resident_picker();feedback(report,true)
+
+func dungeon_test()->void:
+	new_world(42);resume();paused=true
+	assert(is_instance_valid(dungeons) and dungeons.entrances.size()==3)
+	assert(dungeons.begin(0,[1])!="")
+	dungeons.discover(0);open_dungeon_panel();dungeon_choice.select(0)
+	# Select two resident indices by actual list metadata, then use entry workflow.
+	dungeon_party.deselect_all()
+	for i in dungeon_party.item_count:
+		if dungeon_party.get_item_metadata(i) in [1,2]:dungeon_party.select(i,false)
+	enter_dungeon()
+	assert(dungeons.active==0 and dungeons.party.size()==2 and dungeon_hud.visible)
+	for tier in 3:
+		dungeons.layout(tier)
+		assert(dungeons.nav.get_point_path(dungeons.rooms[0],dungeons.rooms[-1]).size()>1)
+	dungeons.layout(0)
+	var a:Node3D=dungeons.members[0]
+	var start:Vector3=a.position
+	assert(dungeons.move_on_floor(a,Vector2(1,0),.5) and a.position.distance_to(start)>.4)
+	assert(not dungeons.move_on_floor(a,Vector2(-100,-100),200))
+	dungeons.switch_leader();assert(dungeons.leader==1);dungeons.switch_leader();assert(dungeons.leader==0)
+	# Navigate a real route from the entrance, then defeat the first guardian.
+	var foe:Node3D=dungeons.foes[0]
+	var path:PackedVector2Array=dungeons.nav.get_point_path(dungeons.rooms[0],dungeons.rooms[1])
+	a.position=Vector3(path[0].x,0,path[0].y)
+	for n in range(1,path.size()):
+		var waypoint:=path[n]
+		for step in 20:
+			var here:=Vector2(a.position.x,a.position.z)
+			if here.distance_to(waypoint)<.05:break
+			assert(dungeons.move_on_floor(a,here.direction_to(waypoint),minf(.4,here.distance_to(waypoint))))
+	assert(a.position.distance_to(foe.position)<.1)
+	assert(dungeons.attack())
+	dungeons.damage_foe(foe,1000)
+	var chest:Node3D=dungeons.chamber.get_node("Chest1")
+	dungeons.members[0].position=chest.position
+	var before:int=economy.amount("gold")
+	assert("Chest looted" in dungeons.interact())
+	assert(economy.amount("gold")==before and dungeons.pending.gold>0)
+	var treasure:int=dungeons.pending.gold
+	dungeons.interact();assert(dungeons.pending.gold==treasure)
+	var boss:Node3D=dungeons.foes[-1]
+	dungeons.damage_foe(boss,1000)
+	chest=dungeons.chamber.get_node("Chest%d"%(dungeons.rooms.size()-1))
+	dungeons.members[0].position=chest.position
+	assert("Chest looted" in dungeons.interact() and dungeons.records[0].cleared)
+	var p:Vector2=dungeons.point(dungeons.rooms[0]);dungeons.members[0].position=Vector3(p.x,0,p.y)
+	assert("Returning" in dungeons.interact())
+	process_dungeon(0)
+	assert(dungeons.active==-1 and economy.amount("gold")>before and residents.profiles[1].get("weapon_bonus",0)==3)
+	save_path="user://dungeon_test.cfg";save_game();new_world(77);load_game()
+	assert(dungeons.records[0].cleared and dungeons.records[0].opened.size()==2 and residents.profiles[1].weapon_bonus==3)
+	assert(dungeons.begin(0,[1])=="")
+	assert(dungeons.chamber.get_node_or_null("Chest1")==null)
+	dungeons.finish(false)
+	for suffix in ["",".bak",".tmp"]:DirAccess.remove_absolute(save_path+suffix)
+	print("DUNGEON_PASS");get_tree().quit()

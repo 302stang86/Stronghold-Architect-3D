@@ -148,7 +148,7 @@ func strike(i:int,target:int)->bool:
 	var b:=actors[target]
 	var reach:float=RANGE.get(role,2.0)
 	if position2(a).distance_to(position2(b))>reach or not clear_shot(a,b):return false
-	var dmg:float=DAMAGE.get(role,8.0)
+	var dmg:float=DAMAGE.get(role,8.0)+float(p.get("weapon_bonus",0))
 	enemies[target].health=maxf(0,enemies[target].health-dmg)
 	cooldowns[i]=1.5 if role=="Archer" else 1.0
 	a.rotation.y=atan2(a.position.x-b.position.x,a.position.z-b.position.z)
