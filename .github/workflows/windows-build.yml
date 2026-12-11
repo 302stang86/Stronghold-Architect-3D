@@ -65,6 +65,9 @@ jobs:
           timeout 90 godot --headless -- --gameplay-test | tee gameplay-test.log
           grep -q GAMEPLAY_PASS gameplay-test.log
           rm gameplay-test.log
+          timeout 90 godot --headless -- --siege-test | tee siege-test.log
+          grep -q SIEGE_PASS siege-test.log
+          rm siege-test.log
       - name: Export native Windows executable
         run: |
           mkdir -p build
@@ -73,7 +76,7 @@ jobs:
           file build/StrongholdArchitect3D.exe
       - uses: actions/upload-artifact@v4
         with:
-          name: Phase 6 - Gameplay Overhaul
+          name: Phase 7
           path: build/
           if-no-files-found: error
           retention-days: 30

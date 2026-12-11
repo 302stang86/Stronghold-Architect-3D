@@ -18,6 +18,7 @@ var elapsed:=0.0
 var message:="First raid in 60 simulated seconds."
 var auto_raids:=true
 var physical:=false
+var gameplay:Node3D
 var raid_interval:=120.0
 var raid_size:=6
 var starter_claimed:=false
@@ -92,16 +93,27 @@ func make_enemy(p:Dictionary)->Node3D:
 	for side in [-1,1]:
 		residents.box(a,Vector3(side*.16,.3,0),Vector3(.24,.6,.25),red)
 	residents.box(a,Vector3(.4,.8,0),Vector3(.08,.9,.1),steel)
-	var tag:=Label3D.new();tag.text="Raider";tag.font_size=26;tag.billboard=BaseMaterial3D.BILLBOARD_ENABLED;tag.modulate=Color("#ff8278");tag.position.y=2.2;a.add_child(tag)
+	var kind:String=p.get("kind","Raider")
+	if kind!="Raider":
+		var timber:Material=residents.material("#785430")
+		for x in [-1.0,1.0]:
+			residents.box(a,Vector3(x,.5,0),Vector3(.35,.6,2.8),timber)
+			for z in [-1.0,1.0]:residents.ball(a,Vector3(x,.45,z),.45,timber)
+		if kind=="Battering ram":residents.box(a,Vector3(0,1,0),Vector3(.5,.5,3.5),timber)
+		else:
+			var arm:Node3D=residents.box(a,Vector3(0,2,0),Vector3(.4,.4,3.8),timber);arm.rotation.x=-.65
+	var tag:=Label3D.new();tag.text=kind;tag.font_size=26;tag.billboard=BaseMaterial3D.BILLBOARD_ENABLED;tag.modulate=Color("#ff8278");tag.position.y=2.2;a.add_child(tag)
 	a.position=Vector3(p.x,ground.height(p.x,p.z),p.z)
 	return a
 
-func spawn_raid()->bool:
-	if not enemies.is_empty():return false
+func spawn_raid(force_siege:bool=false)->bool:
+	if not enemies.is_empty() or (raid_size==0 and not force_siege):return false
 	raids+=1
-	for i in mini(raid_size,2+raids):
+	for i in (3 if force_siege else mini(raid_size,2+raids)):
 		var pos:=spawnpoint(i)
-		var p:Dictionary={"x":pos.x,"z":pos.y,"health":65.0,"cooldown":0.0}
+		var kind: String="Raider"
+		if physical and (force_siege or raids>=2) and i==0:kind="Battering ram" if raids%2==0 else "Catapult"
+		var p:Dictionary={"x":pos.x,"z":pos.y,"health":65.0 if kind=="Raider" else 120.0,"cooldown":0.0,"kind":kind}
 		enemies.append(p);actors.append(make_enemy(p))
 	next_raid=raid_interval
 	message="Raid %d: %d enemies approaching!"%[raids,enemies.size()]
@@ -191,8 +203,11 @@ func tick(dt:float)->void:
 		var cmd:Dictionary=orders.get(i,{"kind":"Defend","point":default_point})
 		var target:=nearest_enemy(pos,25.0 if cmd.kind!="Hold" else RANGE[p.role])
 		if cmd.kind=="Rally" and pos.distance_to(cmd.point)>.7:
-			var moving:bool=residents.move_actor(i,pos.direction_to(cmd.point),minf(2.4*dt,pos.distance_to(cmd.point)))
-			residents.animate(i,moving);continue
+			if physical and is_instance_valid(gameplay):gameplay.approach(i,cmd.point,dt*.67)
+			else:
+				var moving:bool=residents.move_actor(i,pos.direction_to(cmd.point),minf(2.4*dt,pos.distance_to(cmd.point)))
+				residents.animate(i,moving)
+			continue
 		if target>=0:
 			if not strike(i,target) and cmd.kind!="Hold" and pos.distance_to(position2(actors[target]))>RANGE[p.role]*.85:
 				residents.animate(i,residents.move_actor(i,pos.direction_to(position2(actors[target])),minf(2.4*dt,pos.distance_to(position2(actors[target])))))
@@ -202,13 +217,27 @@ func tick(dt:float)->void:
 		var p:Dictionary=enemies[i]
 		p.cooldown=maxf(0,p.cooldown-dt)
 		var pos:=position2(actors[i])
+		if physical and is_instance_valid(gameplay) and p.get("kind","Raider")!="Raider":
+			var site:int=gameplay.nearest_structure(pos)
+			if site>=0:
+				var structure:Dictionary=gameplay.sites[site]
+				var reach:float=3.0 if p.kind=="Battering ram" else 24.0
+				if gameplay.target_distance(structure,pos)>reach:
+					enemy_move(i,gameplay.native_approach(structure,pos,1.2),dt)
+				elif p.cooldown<=0:
+					gameplay.damage_site(site,34.0 if p.kind=="Battering ram" else 26.0)
+					siege_effect(actors[i].position+Vector3.UP*2,gameplay.visuals[site].position+Vector3.UP)
+					p.cooldown=1.8;message="Siege attack on "+structure.kind+"!"
+				continue
 		var target:=nearest_resident(pos)
 		if target<0:continue
 		var a:Node3D=residents.actors[target]
 		if pos.distance_to(position2(a))>1.9:
 			var destination:=position2(a)
-			if not ground.has_method("has_natural_water") and pos.y>23 and destination.y<22:
-				destination=Vector2(0,20) if absf(pos.x)<2.0 else Vector2(0,25)
+			if not ground.has_method("has_natural_water") and (absf(pos.x)>23 or absf(pos.y)>23) and absf(destination.x)<22 and absf(destination.y)<22:
+				var breach:Vector2=gameplay.breach_route(pos,destination) if physical and is_instance_valid(gameplay) else Vector2.INF
+				if breach.is_finite() and pos.distance_to(breach)>1.5:destination=breach
+				elif not breach.is_finite() and pos.y>23:destination=Vector2(0,20) if absf(pos.x)<2.0 else Vector2(0,25)
 			enemy_move(i,destination,dt)
 		elif p.cooldown<=0 and clear_shot(actors[i],a):
 			var person:Dictionary=residents.profiles[target]
@@ -229,7 +258,8 @@ static func valid(d:Variant)->bool:
 		if not d.get(k) is int or d[k]<0:return false
 	if not number(d.get("next_raid"),0,600):return false
 	for p in d.enemies:
-		if not p is Dictionary or not number(p.get("x"),-512,512) or not number(p.get("z"),-512,512) or not number(p.get("health"),.001,65) or not number(p.get("cooldown"),0,2):return false
+		if not p is Dictionary or not number(p.get("x"),-512,512) or not number(p.get("z"),-512,512) or not number(p.get("health"),.001,120) or not number(p.get("cooldown"),0,2):return false
+		if p.get("kind","Raider") not in ["Raider","Battering ram","Catapult"]:return false
 	for i in d.orders:
 		if not i is int or i<0 or i>=75:return false
 		var o=d.orders[i]
@@ -249,3 +279,19 @@ func restore(d:Dictionary)->void:
 	starter_claimed=d.get("starter_claimed",false)
 	for p in enemies:actors.append(make_enemy(p))
 	message="Military progress restored."
+
+
+func siege_hit(target:int,damage:float,origin:Vector3)->void:
+	if target<0 or target>=enemies.size():return
+	siege_effect(origin,actors[target].position+Vector3.UP)
+	enemies[target].health=maxf(0,enemies[target].health-damage)
+	if enemies[target].health<=0:
+		actors[target].queue_free();actors.remove_at(target);enemies.remove_at(target);defeated+=1
+		if enemies.is_empty():message="Raid repelled.";economy.produce("gold",15)
+
+func siege_effect(origin:Vector3,dest:Vector3)->void:
+	var rock:MeshInstance3D=residents.ball(self,origin,.28,residents.material("#77736a"))
+	var tween:=create_tween()
+	tween.tween_property(rock,"position",(origin+dest)*.5+Vector3.UP*4,.15)
+	tween.tween_property(rock,"position",dest,.15)
+	tween.tween_callback(rock.queue_free)

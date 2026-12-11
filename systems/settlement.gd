@@ -4,6 +4,7 @@ const LAND_SIZE = 256
 var rng := RandomNumberGenerator.new()
 var materials := {}
 var ground_noise := FastNoiseLite.new()
+var siege_groups:Dictionary={}
 
 func build(seed_value: int) -> void:
 	rng.seed = seed_value
@@ -20,9 +21,11 @@ func build(seed_value: int) -> void:
 	for x in [-22.0,22.0]:
 		for z in [-22.0,22.0]:
 			tower(Vector3(x,0,z))
+	var gate_start:=get_child_count()
 	for x in [-4.5,4.5]:
 		box(Vector3(x,3.1,22),Vector3(2,6.2,2),"stone")
 	box(Vector3(0,5.5,22),Vector3(8,1.4,2),"wood")
+	register_siege_group(gate_start,Vector3(0,0,22),"Gatehouse",Vector3(11,7,2))
 	house(Vector3(0,0,-10),Vector3(14,5.5,10),true)
 	house(Vector3(-12,0,6),Vector3(9,3.5,7),false)
 	house(Vector3(12,0,6),Vector3(9,3.5,7),false)
@@ -77,6 +80,7 @@ func box(pos: Vector3, size: Vector3,key: String) -> MeshInstance3D:
 	return add_mesh(mesh,pos,Vector3.ONE,key)
 
 func wall(pos: Vector3,size: Vector3) -> void:
+	var start:=get_child_count()
 	box(pos,size,"stone")
 	var horizontal:=size.x>size.z
 	var length:=size.x if horizontal else size.z
@@ -87,8 +91,10 @@ func wall(pos: Vector3,size: Vector3) -> void:
 	for level in range(1,4):
 		var p:=pos+Vector3(0,-size.y/2+level*0.92,0)
 		box(p,Vector3(size.x+0.02,0.045,size.z+0.02),"wood")
+	register_siege_group(start,pos,"Wall section",size)
 
 func tower(pos: Vector3) -> void:
+	var start:=get_child_count()
 	var mesh:=CylinderMesh.new()
 	mesh.top_radius=3.2
 	mesh.bottom_radius=3.5
@@ -98,8 +104,10 @@ func tower(pos: Vector3) -> void:
 	for i in range(8):
 		var a:=i*TAU/8
 		box(pos+Vector3(cos(a)*2.65,7.45,sin(a)*2.65),Vector3(1.3,0.9,1.3),"stone")
+	register_siege_group(start,pos,"Watchtower",Vector3(7,7,7))
 
 func house(pos: Vector3,size: Vector3,keep: bool) -> void:
+	var start:=get_child_count()
 	var h:=size.y
 	var key:="stone" if keep else "cloth"
 	# Four walls with a genuine opening on the front.
@@ -117,6 +125,7 @@ func house(pos: Vector3,size: Vector3,keep: bool) -> void:
 	for side in [-1,1]:
 		box(pos+Vector3(side*size.x/2,h*0.5,0),Vector3(0.5,0.15,size.z+0.1),"wood")
 	box(pos+Vector3(0,h*0.55,size.z/2+0.3),Vector3(size.x,0.18,0.18),"wood")
+	register_siege_group(start,pos,"Keep" if keep else "House",size)
 
 func tree(pos: Vector3,s: float) -> void:
 	var trunk:=CylinderMesh.new()
@@ -168,3 +177,10 @@ func terrain() -> void:
 				st.add_vertex(p)
 	st.generate_normals()
 	add_mesh(st.commit(),Vector3.ZERO,Vector3.ONE,"grass")
+
+
+func register_siege_group(start:int,pos:Vector3,kind:String,size:Vector3)->void:
+	var key: String="%s_%d"%[kind,siege_groups.size()]
+	var nodes:Array=[]
+	for i in range(start,get_child_count()):nodes.append(get_child(i))
+	siege_groups[key]={"nodes":nodes,"pos":Vector2(pos.x,pos.z),"kind":kind,"size":size}

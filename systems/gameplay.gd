@@ -1,6 +1,8 @@
 extends Node3D
 # World sites and work orders. Stable integer site IDs and resident indices are saved.
-const TEMPLATES={"House":[25,10,30,2],"Barracks":[35,25,40,3],"Farmland":[15,0,20,2],"Stockpile":[20,5,20,2],"Granary":[20,10,25,2],"Treasury":[25,20,30,2],"Smelter":[25,20,30,2],"Blacksmith":[25,20,30,2],"Kitchen":[20,10,25,2],"Library":[25,15,30,2],"Mining camp":[15,5,20,2],"Lumber camp":[15,5,20,2],"Wall section":[5,18,20,2],"Watchtower":[10,25,30,2],"Gatehouse":[20,30,40,3],"Keep":[40,60,60,4]}
+const TEMPLATES={"House":[25,10,30,2],"Barracks":[35,25,40,3],"Farmland":[15,0,20,2],"Stockpile":[20,5,20,2],"Granary":[20,10,25,2],"Treasury":[25,20,30,2],"Smelter":[25,20,30,2],"Blacksmith":[25,20,30,2],"Kitchen":[20,10,25,2],"Library":[25,15,30,2],"Mining camp":[15,5,20,2],"Lumber camp":[15,5,20,2],"Wall section":[5,18,20,2],"Watchtower":[10,25,30,2],"Gatehouse":[20,30,40,3],"Keep":[40,60,60,4],"Battering ram":[30,5,30,2],"Catapult":[45,10,40,3],"Trebuchet":[65,20,50,3]}
+const SIEGE={"Battering ram":[5.0,32.0,3.0],"Catapult":[30.0,26.0,4.0],"Trebuchet":[45.0,38.0,6.0]}
+const STRUCTURE_HP={"Wall section":180.0,"Watchtower":220.0,"Gatehouse":180.0,"Keep":300.0,"Barracks":160.0}
 const RESOURCES={"wood":[10,5],"stone":[8,8],"ore":[6,10],"gold_ore":[4,12],"silver_ore":[4,12],"copper_ore":[6,10],"clay":[8,8],"food":[8,5],"fish":[8,5]}
 const CROPS={"Wheat":"grain","Vegetables":"food","Barley":"food","Flax":"cloth"}
 const DIFFICULTIES=["Peaceful","Easy","Normal","Hard"]
@@ -24,7 +26,7 @@ var next_id:=0
 
 func setup(w:Node3D,r:Node3D,e:RefCounted,m:Node3D,seed_value:int,fresh:bool)->void:
 	ground=w;residents=r;economy=e;military=m;rng.seed=seed_value
-	economy.physical=true;economy.gameplay=self;military.physical=true
+	economy.physical=true;economy.gameplay=self;military.physical=true;military.gameplay=self
 	set_difficulty(1)
 	if fresh:
 		var roles=["Ruler","Guard","Guard","Worker","Worker","Farmer","Farmer","Gatherer","Gatherer","Gatherer"]
@@ -63,6 +65,7 @@ func setup(w:Node3D,r:Node3D,e:RefCounted,m:Node3D,seed_value:int,fresh:bool)->v
 						if not used:pos=q;found=true;break
 				if not found:continue
 			add_site(k,pos,true)
+	register_native_sites()
 	if fresh:
 		assign_count(3,2,"Farmer")
 		var wood:=first_site("wood")
@@ -95,17 +98,30 @@ func safe_point(p:Vector2)->Vector2:
 
 func first_site(kind:String)->int:
 	for i in sites.size():
-		if sites[i].kind==kind and sites[i].complete:return i
+		if sites[i].kind==kind and sites[i].complete and not sites[i].get("destroyed",false):return i
 	return -1
 
 func add_site(kind:String,p:Vector2,complete:bool)->int:
-	var s={"id":next_id,"kind":kind,"pos":p,"complete":complete,"progress":0.0,"remaining":120,"crop":"Vegetables","queue":[],"rotation":0}
+	var s={"id":next_id,"kind":kind,"pos":p,"complete":complete,"progress":0.0,"remaining":120,"crop":"Vegetables","queue":[],"rotation":0,"health":max_health(kind),"destroyed":false,"repair":false,"native":"","siege_cd":0.0}
 	next_id+=1;sites.append(s);visuals.append(render_site(s))
 	return sites.size()-1
 
 func render_site(s:Dictionary)->Node3D:
 	var a:=Node3D.new();add_child(a);a.position=Vector3(s.pos.x,ground.height(s.pos.x,s.pos.y),s.pos.y)
 	a.rotation.y=float(s.rotation)*PI/2
+	if s.get("destroyed",false):
+		var extent:=Vector2(5,4)
+		if not str(s.get("native","")).is_empty() and ground.get("siege_groups")!=null and ground.siege_groups.has(s.native):
+			var size:Vector3=ground.siege_groups[s.native].size
+			extent=Vector2(size.x,size.z)
+		var count:=clampi(int(maxf(extent.x,extent.y)*2),9,80)
+		for i in count:
+			var t:=float(i)/maxi(1,count-1)-.5
+			var point:=Vector3(t*extent.x,.35,sin(float(i)*2.7)*extent.y*.38) if extent.x>extent.y else Vector3(sin(float(i)*2.7)*extent.x*.38,.35,t*extent.y)
+			var debris:Node3D=residents.box(a,point,Vector3(1.1,.6,.8),residents.material("#76736a"));debris.rotation.y=float(i)*.73
+		add_tag(a,s);return a
+	if not str(s.get("native","")).is_empty():
+		set_native_state(s);add_tag(a,s);return a
 	var mat:Material=residents.material("#997b4b" if s.complete else "#b8b08b")
 	if RESOURCES.has(s.kind):
 		var colors={"wood":"#4c773c","stone":"#9c9b92","ore":"#a34f3d","gold_ore":"#c9a64e","silver_ore":"#c5d0d3","copper_ore":"#4c9a80","clay":"#a66f50","food":"#79983f","fish":"#498ba9"}
@@ -122,7 +138,16 @@ func render_site(s:Dictionary)->Node3D:
 		for i in 3:residents.box(a,Vector3(i*1.4-1.4,.8,0),Vector3(1.2,1.2,1.2),mat)
 	else:
 		residents.box(a,Vector3(0,.12,0),Vector3(7,.24,6),mat)
-		if s.complete and s.kind=="Wall section":
+		if s.complete and SIEGE.has(s.kind):
+			for side in [-1,1]:
+				residents.box(a,Vector3(side*1.3,.6,0),Vector3(.45,1.1,3.5),mat)
+				for z in [-1.4,1.4]:residents.ball(a,Vector3(side*1.5,.6,z),.55,residents.material("#544331"))
+			if s.kind=="Battering ram":residents.box(a,Vector3(0,1.5,0),Vector3(.55,.55,4.8),residents.material("#83603a"))
+			else:
+				residents.box(a,Vector3(0,1.6,0),Vector3(.6,3.0,.65),mat)
+				var arm:Node3D=residents.box(a,Vector3(0,2.3,0),Vector3(.4,.4,5 if s.kind=="Trebuchet" else 3.6),mat);arm.rotation.x=-.55
+				residents.ball(a,Vector3(0,3.4,1.3),.55,residents.material("#66625a"))
+		elif s.complete and s.kind=="Wall section":
 			var wall:MeshInstance3D=residents.box(a,Vector3(0,1.8,0),Vector3(7,3.6,1.2),residents.material("#a6a39a"));wall.create_convex_collision()
 		elif s.complete and s.kind=="Gatehouse":
 			for side in [-1,1]:
@@ -139,12 +164,13 @@ func render_site(s:Dictionary)->Node3D:
 			residents.box(a,Vector3(0,1,2.53),Vector3(1.4,2,.1),residents.material("#533b28"))
 		else:
 			for side in [-1,1]:residents.box(a,Vector3(side*3,.8,0),Vector3(.18,1.6,5),mat)
-	var tag:=Label3D.new();tag.name="Tag";tag.text=site_name(s);tag.position.y=4.1 if not RESOURCES.has(s.kind) else 3.8;tag.font_size=24;tag.billboard=BaseMaterial3D.BILLBOARD_ENABLED;tag.modulate=Color("#f2e5b9");a.add_child(tag)
+	add_tag(a,s)
+	if s.get("health",max_health(s.kind))<max_health(s.kind)*.5:tint_damage(a)
 	return a
 
 func site_name(s:Dictionary)->String:
 	var names={"ore":"Iron vein","gold_ore":"Gold vein","silver_ore":"Silver vein","copper_ore":"Copper vein","wood":"Timber grove","stone":"Stone quarry","food":"Wild berries","fish":"Fishing spot","clay":"Clay deposit"}
-	return names.get(s.kind,s.kind)+(" • blueprint" if not s.complete else "")
+	return names.get(s.kind,s.kind)+(" • rubble" if s.get("destroyed",false) else " • blueprint" if not s.complete else " • damaged" if s.get("health",max_health(s.kind))<max_health(s.kind)*.5 and not RESOURCES.has(s.kind) else "")
 
 func place(kind:String,p:Vector2,rotation:int=0)->String:
 	if not TEMPLATES.has(kind):return "Unknown template."
@@ -180,7 +206,7 @@ func assign_count(idx:int,count:int,role:String)->int:
 
 	var current:Array=[]
 	for i in jobs:
-		if jobs[i].site==idx and jobs[i].kind!="train":current.append(i)
+		if jobs[i].site==idx and jobs[i].kind!="train" and role_matches(residents.profiles[i],role):current.append(i)
 	for i in current.duplicate():
 		if current.size()<=count:break
 		if jobs[i].get("cargo",0)>0:continue
@@ -209,7 +235,10 @@ func assign_one(i:int,idx:int)->bool:
 	return true
 
 func required_role(s:Dictionary)->String:
+	if s.get("repair",false):return "Worker"
+	if s.get("destroyed",false):return ""
 	if not s.complete:return "Worker"
+	if SIEGE.has(s.kind):return "Worker"
 	if RESOURCES.has(s.kind) or s.kind in ["Mining camp","Lumber camp"]:return "Gatherer"
 	match s.kind:
 		"Farmland":return "Farmer"
@@ -224,7 +253,7 @@ func storage_for(k:String,from:Vector2=Vector2.ZERO)->int:
 	var dist:=INF
 	for i in sites.size():
 		var s:Dictionary=sites[i]
-		if s.kind==kind and s.complete and from.distance_to(s.pos)<dist:
+		if s.kind==kind and s.complete and not s.get("destroyed",false) and from.distance_to(s.pos)<dist:
 			nearest=i;dist=from.distance_to(s.pos)
 	return nearest
 
@@ -232,7 +261,7 @@ func capacity_for(k:String)->int:
 	var kind: String="Granary" if k in ["food","grain","fish"] else "Treasury" if k in ["gold","gold_ore","silver","silver_ore"] else "Stockpile"
 	var cap:=0
 	for s in sites:
-		if s.kind==kind and s.complete:cap+=250
+		if s.kind==kind and s.complete and not s.get("destroyed",false):cap+=250
 	return cap
 
 func housing()->int:
@@ -240,7 +269,9 @@ func housing()->int:
 	for p in economy.construction.pieces:
 		if p.kind=="Bed" and economy.construction.rooms.get(economy.construction.cell_key(p.x,p.z,p.level)) in ["Bedroom","Barracks"]:cap+=2
 	for s in sites:
-		if s.complete and s.kind=="House":cap+=6
+		if s.kind=="House" and s.complete:
+			if not str(s.get("native","")).is_empty() and s.get("destroyed",false):cap-=3
+			elif str(s.get("native","")).is_empty() and not s.get("destroyed",false):cap+=6
 	return mini(75,cap)
 
 func route(i:int,start:Vector2,dest:Vector2)->Array:
@@ -294,7 +325,7 @@ func approach(i:int,dest:Vector2,dt:float)->bool:
 	return false
 
 func queue_training(idx:int,role:String,count:int)->String:
-	if idx<0 or idx>=sites.size() or sites[idx].kind!="Barracks" or not sites[idx].complete:return "Build a completed barracks first."
+	if idx<0 or idx>=sites.size() or sites[idx].kind!="Barracks" or not sites[idx].complete or sites[idx].get("destroyed",false):return "Build a completed barracks first."
 	if role not in military.CLASSES or count<1 or count>10:return "Choose a troop type and quantity."
 	var candidates:Array=[]
 	for i in residents.profiles.size():
@@ -311,11 +342,13 @@ func queue_training(idx:int,role:String,count:int)->String:
 	return ""
 
 func work_point(s:Dictionary)->Vector2:
+	if not str(s.get("native","")).is_empty():return native_approach(s,Vector2(0,16),2.0)
 	if s.complete and s.kind not in ["Farmland","Stockpile","Granary","Treasury"] and not RESOURCES.has(s.kind):return s.pos+Vector2(0,4).rotated(-float(s.rotation)*PI/2)
 	return s.pos
 
 func tick(dt:float)->void:
 	clock+=dt
+	for s in sites:s.siege_cd=maxf(0.0,float(s.get("siege_cd",0.0))-dt)
 	for i in move_orders.keys():
 		if i>=residents.profiles.size() or residents.profiles[i].health<=0 or jobs.has(i):move_orders.erase(i);continue
 		if i!=residents.controlled and approach(i,move_orders[i],dt):move_orders.erase(i)
@@ -340,6 +373,7 @@ func tick(dt:float)->void:
 		if i==residents.controlled or residents.profiles[i].job=="Rest" or residents.profiles[i].job=="Hold":continue
 		var j:Dictionary=jobs[i]
 		var s:Dictionary=sites[j.site]
+		if s.get("destroyed",false) and not s.get("repair",false) and j.stage!="deliver":continue
 		if j.kind=="train":
 			if not approach(i,work_point(s),dt):continue
 			if s.queue.is_empty() or s.queue[0]!=i:continue
@@ -358,15 +392,31 @@ func tick(dt:float)->void:
 		if not role_matches(residents.profiles[i],required_role(s)):
 			jobs.erase(i);continue
 		if not approach(i,work_point(s),dt):continue
+		if s.get("repair",false):
+			s.health=minf(max_health(s.kind),s.health+dt*12)
+			if s.health>=max_health(s.kind):
+				s.repair=false;s.destroyed=false;s.complete=true;rebuild_site(j.site);message=s.kind+" repaired."
+				for k in jobs.keys():
+					if jobs[k].site==j.site and jobs[k].kind=="work" and jobs[k].stage!="deliver" and role_matches(residents.profiles[k],"Worker"):jobs.erase(k)
+			continue
 		if not s.complete:
 			s.progress+=dt
 			visuals[j.site].get_node("Tag").text="%s • %.0f%%"%[s.kind,100*s.progress/TEMPLATES[s.kind][2]]
 			if s.progress>=TEMPLATES[s.kind][2]:
-				s.complete=true;s.progress=0.0
+				s.complete=true;s.progress=0.0;s.health=max_health(s.kind)
 				visuals[j.site].queue_free();visuals[j.site]=render_site(s)
 				message=s.kind+" completed."
 				for k in jobs.keys():
 					if jobs[k].site==j.site and role_matches(residents.profiles[k],"Worker"):jobs.erase(k)
+			continue
+		if SIEGE.has(s.kind):
+			if s.get("siege_cd",0.0)<=0:
+				var spec:Array=SIEGE[s.kind]
+				var target:int=military.nearest_enemy(s.pos,spec[0])
+				if target>=0 and (s.kind!="Battering ram" or military.clear_shot(residents.actors[i],military.actors[target])):
+					if s.kind=="Battering ram" or economy.spend("stone",1):
+						military.siege_hit(target,spec[1],visuals[j.site].position+Vector3.UP*2.0)
+						s.siege_cd=spec[2]
 			continue
 		j.timer+=dt
 		var resource:String=""
@@ -397,10 +447,10 @@ func tick(dt:float)->void:
 		if qty>0:j.resource=resource;j.cargo=qty;j.stage="deliver"
 
 func snapshot()->Dictionary:
-	return {"version":1,"sites":sites.duplicate(true),"jobs":jobs.duplicate(true),"next_id":next_id,"difficulty":difficulty}
+	return {"version":2,"sites":sites.duplicate(true),"jobs":jobs.duplicate(true),"next_id":next_id,"difficulty":difficulty}
 
 static func valid(d:Variant)->bool:
-	if not d is Dictionary or d.get("version")!=1 or not d.get("sites") is Array or d.sites.size()>150 or not d.get("jobs") is Dictionary or not d.get("difficulty") is int or d.difficulty<0 or d.difficulty>3:return false
+	if not d is Dictionary or d.get("version") not in [1,2] or not d.get("sites") is Array or d.sites.size()>150 or not d.get("jobs") is Dictionary or not d.get("difficulty") is int or d.difficulty<0 or d.difficulty>3:return false
 	if not d.get("next_id") is int or d.next_id<0:return false
 	for s in d.sites:
 		if not s is Dictionary or (not TEMPLATES.has(s.get("kind")) and not RESOURCES.has(s.get("kind"))):return false
@@ -408,6 +458,8 @@ static func valid(d:Variant)->bool:
 		if not s.get("remaining") is int or s.remaining<0 or s.remaining>120 or not s.get("crop") in CROPS:return false
 		if not (s.get("progress") is float or s.get("progress") is int) or not is_finite(float(s.progress)) or s.progress<0:return false
 		if not s.get("rotation") is int or not s.get("id") is int:return false
+		if d.version==2:
+			if not military_number(s.get("health"),0,300) or not s.get("destroyed") is bool or not s.get("repair") is bool or not s.get("native") is String or not military_number(s.get("siege_cd"),0,10):return false
 		for i in s.queue:
 			if not i is int or i<0 or i>=75:return false
 	for i in d.jobs:
@@ -424,4 +476,126 @@ func restore(d:Dictionary)->void:
 	for a in visuals:a.queue_free()
 	visuals.clear();sites=d.sites.duplicate(true);jobs=d.jobs.duplicate(true);next_id=d.next_id
 	difficulty=d.difficulty;military.raid_interval=[600.0,600.0,360.0,180.0][difficulty];military.raid_size=[0,3,4,6][difficulty]
-	for s in sites:visuals.append(render_site(s))
+	for s in sites:
+		s.merge({"health":max_health(s.kind),"destroyed":false,"repair":false,"native":"","siege_cd":0.0},false)
+		if not str(s.native).is_empty():set_native_state(s)
+		visuals.append(render_site(s))
+	if d.version==1:register_native_sites()
+
+
+static func military_number(v:Variant,lo:float,hi:float)->bool:
+	return (v is int or v is float) and is_finite(float(v)) and v>=lo and v<=hi
+
+func max_health(kind:String)->float:
+	return STRUCTURE_HP.get(kind,140.0 if SIEGE.has(kind) else 100.0)
+
+func add_tag(a:Node3D,s:Dictionary)->void:
+	var tag:=Label3D.new();tag.name="Tag";tag.text=site_name(s);tag.position.y=4.1 if not RESOURCES.has(s.kind) else 3.8;tag.font_size=24;tag.billboard=BaseMaterial3D.BILLBOARD_ENABLED;tag.modulate=Color("#f2e5b9");a.add_child(tag)
+
+func tint_damage(a:Node3D)->void:
+	for n in a.get_children():
+		if n is MeshInstance3D:n.material_override=residents.material("#6d625b")
+
+func register_native_sites()->void:
+	if ground.get("siege_groups")==null:return
+	for key in ground.siege_groups:
+		if sites.any(func(s):return s.get("native","")==key):continue
+		if sites.size()>=150:break
+		var g:Dictionary=ground.siege_groups[key]
+		var idx:=add_site(g.kind,g.pos,true)
+		sites[idx].native=key
+		rebuild_site(idx)
+
+func set_native_state(s:Dictionary)->void:
+	if ground.get("siege_groups")==null or not ground.siege_groups.has(s.native):return
+	for n in ground.siege_groups[s.native].nodes:
+		if n is MeshInstance3D and n.mesh is CylinderMesh and n.get_child_count()==0:n.create_convex_collision()
+		n.visible=not s.destroyed
+		for child in n.get_children():
+			if child is StaticBody3D:child.collision_layer=0 if s.destroyed else 1
+		if not n.has_meta("original_material"):n.set_meta("original_material",n.material_override)
+		n.material_override=residents.material("#6d625b") if s.health<max_health(s.kind)*.5 else n.get_meta("original_material")
+
+func rebuild_site(idx:int)->void:
+	var s:Dictionary=sites[idx]
+	if not str(s.get("native","")).is_empty():set_native_state(s)
+	var old:Node3D=visuals[idx];remove_child(old);old.queue_free()
+	visuals[idx]=render_site(s);paths.clear()
+
+func native_approach(s:Dictionary,from:Vector2,margin:float)->Vector2:
+	if str(s.get("native","")).is_empty() or ground.get("siege_groups")==null or not ground.siege_groups.has(s.native):
+		return s.pos+from.direction_to(s.pos)*-margin
+	var size:Vector3=ground.siege_groups[s.native].size
+	var delta:=from-Vector2(s.pos)
+	var half:=Vector2(size.x,size.z)*.5
+	var q:=delta.clamp(-half,half)
+	if absf(delta.x)>half.x or absf(delta.y)>half.y:
+		var dir:=q.direction_to(delta)
+		return s.pos+q+dir*margin
+	return s.pos+Vector2(0,half.y+margin)
+
+func target_distance(s:Dictionary,p:Vector2)->float:
+	if not str(s.get("native","")).is_empty() and ground.get("siege_groups")!=null and ground.siege_groups.has(s.native):
+		var size:Vector3=ground.siege_groups[s.native].size
+		var half:=Vector2(size.x,size.z)*.5
+		var delta:=p-Vector2(s.pos)
+		return delta.distance_to(delta.clamp(-half,half))
+	return p.distance_to(s.pos)
+
+func nearest_structure(p:Vector2)->int:
+	var best:=-1;var distance:=INF
+	for i in sites.size():
+		var s:Dictionary=sites[i]
+		if RESOURCES.has(s.kind) or not s.complete or s.destroyed:continue
+		var d:=target_distance(s,p)
+		if s.kind not in ["Wall section","Gatehouse","Watchtower"]:d+=12
+		if d<distance:distance=d;best=i
+	return best
+
+func damage_site(idx:int,amount:float)->bool:
+	if idx<0 or idx>=sites.size():return false
+	var s:Dictionary=sites[idx]
+	if RESOURCES.has(s.kind) or not s.complete or s.destroyed:return false
+	var previous:float=s.health
+	s.health=maxf(0,s.health-amount)
+	if s.health<=0:
+		s.destroyed=true;s.repair=false
+		for i in jobs.keys():
+			if jobs[i].site==idx:
+				# Cargo already collected is retained for delivery.
+				if jobs[i].stage=="deliver":continue
+				jobs.erase(i)
+		s.queue.clear();rebuild_site(idx)
+		message=s.kind+" destroyed — breach!"
+	elif previous>=max_health(s.kind)*.5 and s.health<max_health(s.kind)*.5:rebuild_site(idx)
+	return true
+
+func repair_site(idx:int)->String:
+	if idx<0 or idx>=sites.size():return "Select a structure."
+	var s:Dictionary=sites[idx]
+	if RESOURCES.has(s.kind) or not s.complete or s.health>=max_health(s.kind) or s.repair:return "No repair needed or already queued."
+	var c:Array=TEMPLATES[s.kind]
+	var fraction:float=1-s.health/max_health(s.kind)
+	var wood:=ceili(c[0]*fraction);var stone:=ceili(c[1]*fraction)
+	if economy.amount("wood")<wood or economy.amount("stone")<stone:return "Need %d wood / %d stone."%[wood,stone]
+	economy.spend("wood",wood);economy.spend("stone",stone)
+	s.repair=true
+	for i in jobs.keys():
+		if jobs[i].site==idx and jobs[i].stage!="deliver" and jobs[i].kind!="train" and not role_matches(residents.profiles[i],"Worker"):jobs.erase(i)
+	assign_count(idx,c[3],"Worker")
+	return ""
+
+
+func breach_route(pos:Vector2,destination:Vector2)->Vector2:
+	var best:=Vector2.INF
+	var distance:=INF
+	for s in sites:
+		if not s.destroyed or s.kind not in ["Wall section","Gatehouse"]:continue
+		var q:=Vector2(s.pos)
+		if not str(s.native).is_empty() and ground.get("siege_groups")!=null and ground.siege_groups.has(s.native):
+			var size:Vector3=ground.siege_groups[s.native].size
+			var half:=Vector2(size.x,size.z)*.5
+			q=s.pos+(pos-Vector2(s.pos)).clamp(-half*.8,half*.8)
+		var score:=pos.distance_to(q)+q.distance_to(destination)
+		if score<distance:distance=score;best=q
+	return best

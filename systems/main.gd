@@ -15,6 +15,7 @@ var site_count:SpinBox
 var site_actions:HBoxContainer
 var site_assign:Button
 var site_train:Button
+var site_repair:Button
 var site_idx:=-1
 var template_mode:=false
 var resource_bar:Label
@@ -181,6 +182,8 @@ func _ready() -> void:
 		call_deferred("economy_test")
 	elif "--military-test" in OS.get_cmdline_user_args():
 		call_deferred("military_test")
+	elif "--siege-test" in OS.get_cmdline_user_args():
+		call_deferred("siege_test")
 	elif "--gameplay-test" in OS.get_cmdline_user_args():
 		call_deferred("gameplay_test")
 
@@ -223,7 +226,7 @@ func make_menu() -> void:
 	menu.add_child(v)
 	label(v,"STRONGHOLD",38)
 	label(v,"ARCHITECT 3D",30)
-	label(v,"GAMEPLAY OVERHAUL  •  v0.60",14)
+	label(v,"SIEGE WARFARE  •  v0.70",14)
 	label(v,"Establish your medieval settlement.",17)
 	label(v,"World seed",16)
 	seed_input=LineEdit.new()
@@ -251,7 +254,7 @@ func make_hud() -> void:
 	var row:=HBoxContainer.new()
 	row.add_theme_constant_override("separation",16)
 	top.add_child(row)
-	label(row,"STRONGHOLD  /  6A–D",17)
+	label(row,"STRONGHOLD  /  PHASE 7",17)
 	clock_label=label(row,"Day 1  •  08:00",17)
 	button(row,"Build (B)",toggle_construction)
 	button(row,"People (N)",toggle_residents)
@@ -359,7 +362,7 @@ func feedback(message: String, success: bool) -> void:
 
 func save_game() -> void:
 	var snapshot:=ConfigFile.new()
-	snapshot.set_value("settlement","version",8 if is_instance_valid(gameplay) else 7)
+	snapshot.set_value("settlement","version",9 if is_instance_valid(gameplay) else 7)
 	if is_instance_valid(gameplay):snapshot.set_value("settlement","gameplay",gameplay.snapshot())
 	snapshot.set_value("settlement","military",military.snapshot())
 	snapshot.set_value("settlement","economy",economy.snapshot())
@@ -427,8 +430,8 @@ func load_game() -> void:
 	feedback(("Backup restored" if recovered else "Settlement loaded")+" • Seed %d • Press Space to resume"%current_seed,true)
 
 func read_valid(snapshot: ConfigFile,path: String) -> bool:
-	if snapshot.load(path)!=OK or snapshot.get_value("settlement","version",0) not in [1,2,3,4,5,6,7,8]: return false
-	if snapshot.get_value("settlement","version")==8 and not Gameplay.valid(snapshot.get_value("settlement","gameplay",null)): return false
+	if snapshot.load(path)!=OK or snapshot.get_value("settlement","version",0) not in [1,2,3,4,5,6,7,8,9]: return false
+	if snapshot.get_value("settlement","version")>=8 and not Gameplay.valid(snapshot.get_value("settlement","gameplay",null)): return false
 	if snapshot.get_value("settlement","version")>=7 and not Military.valid(snapshot.get_value("settlement","military",null)): return false
 	if snapshot.get_value("settlement","version")>=6 and not Economy.valid(snapshot.get_value("settlement","economy",null)): return false
 	if snapshot.get_value("settlement","version")>=5 and not Residents.valid(snapshot.get_value("settlement","residents",null)): return false
@@ -1283,6 +1286,8 @@ func make_military()->void:
 	button(v,"Rally to map location",func():rally_pending=true;military_notice.text="Click dry terrain to issue rally order.")
 	auto_raid_check=CheckButton.new();auto_raid_check.text="Automatic raids";v.add_child(auto_raid_check)
 	auto_raid_check.toggled.connect(func(on):military.auto_raids=on)
+	button(v,"Start siege test raid",func():
+		military_notice.text="Siege raid started." if military.spawn_raid(true) else "Raid already active.")
 	button(v,"Start test raid",func():military_notice.text="Raid started." if military.spawn_raid() else "Raid already active.")
 	button(v,"Close",toggle_military)
 	military_panel.hide()
@@ -1474,6 +1479,9 @@ func make_gameplay()->void:
 		var cap:int=Gameplay.TEMPLATES[s.kind][3] if not s.complete else 6
 		var count:int=gameplay.assign_count(site_idx,mini(cap,int(site_count.value)),gameplay.required_role(s))
 		gameplay_notice.text="%d assigned to nearest deposit."%count if s.complete and s.kind in ["Mining camp","Lumber camp"] else "%d assigned. Unassigned matching professions only."%count)
+	site_repair=button(v,"Repair / rebuild",func():
+		var err:String=gameplay.repair_site(site_idx)
+		gameplay_notice.text="Repair queued; builders assigned." if err.is_empty() else err)
 	site_train=button(v,"Queue training",func():
 		var err:String=gameplay.queue_training(site_idx,site_troop.get_item_text(site_troop.selected),int(site_count.value))
 		gameplay_notice.text="Training queued." if err.is_empty() else err)
@@ -1487,7 +1495,7 @@ func open_templates()->void:
 	gameplay_panel.show();site_idx=-1;template_mode=false
 	gameplay_title.text="BUILD TEMPLATES"
 	template_picker.show();template_rotation.show();template_place.show()
-	site_crop.hide();site_troop.hide();site_assign.hide();site_train.hide();site_count.hide()
+	site_crop.hide();site_troop.hide();site_assign.hide();site_train.hide();site_repair.hide();site_count.hide()
 	refresh_template();gameplay_notice.text="Select a structure, then place its blueprint."
 
 func refresh_template()->void:
@@ -1504,9 +1512,11 @@ func open_site(idx:int)->void:
 	var s:Dictionary=gameplay.sites[idx]
 	site_crop.visible=s.kind=="Farmland" and s.complete
 	if site_crop.visible:site_crop.select(Gameplay.CROPS.keys().find(s.crop))
-	site_troop.visible=s.kind=="Barracks" and s.complete
+	site_troop.visible=s.kind=="Barracks" and s.complete and not s.destroyed
 	site_train.visible=site_troop.visible
 	site_assign.visible=not gameplay.required_role(s).is_empty()
+	site_repair.visible=s.complete and not Gameplay.RESOURCES.has(s.kind) and s.health<gameplay.max_health(s.kind)
+	site_repair.disabled=s.repair
 	site_count.visible=site_assign.visible or site_train.visible
 	site_count.value=1
 	gameplay_notice.text="Select a quantity and assign." if site_assign.visible or site_train.visible else "Operational storage or housing."
@@ -1520,6 +1530,20 @@ func refresh_site()->void:
 	for j in gameplay.jobs.values():
 		if j.site==site_idx:count+=1;cargo+=j.cargo
 	var detail:="Assigned: %d  |  In transit: %d"%[count,cargo]
+	if not Gameplay.RESOURCES.has(s.kind):
+		detail+="\nHealth: %.0f / %.0f"%[s.health,gameplay.max_health(s.kind)]
+		if s.destroyed:detail+=" • DESTROYED"
+		if s.repair:detail+=" • Repair underway"
+		if s.complete and s.health<gameplay.max_health(s.kind):
+			var c:Array=Gameplay.TEMPLATES[s.kind]
+			var fraction:float=1-s.health/gameplay.max_health(s.kind)
+			detail+="\nRepair: %d wood / %d stone"%[ceili(c[0]*fraction),ceili(c[1]*fraction)]
+		site_repair.visible=s.complete and s.health<gameplay.max_health(s.kind)
+		site_repair.disabled=s.repair
+		site_assign.visible=not gameplay.required_role(s).is_empty()
+		site_count.visible=site_assign.visible or site_train.visible
+		if s.destroyed:site_train.hide();site_troop.hide();site_crop.hide()
+		if Gameplay.SIEGE.has(s.kind) and s.complete:detail+="\nAssign builders as crew. Automatic defense; stone ammunition for ranged siege."
 	if not s.complete:detail+="\nBuild progress: %.0f%%"%(100*s.progress/Gameplay.TEMPLATES[s.kind][2])
 	elif Gameplay.RESOURCES.has(s.kind):detail+="\nDeposit: %d / 120 (regenerates)"%s.remaining
 	elif s.kind=="Barracks":
@@ -1527,7 +1551,7 @@ func refresh_site()->void:
 		var role:String=Military.CLASSES[site_troop.selected]
 		for k in Military.COSTS[role]:detail+="\n%s: %d required / %d available"%[k.capitalize(),Military.COSTS[role][k]*int(site_count.value),economy.amount(k)]
 	elif s.kind=="Farmland":detail+="\nCrop: "+s.crop
-	if s.complete and ((s.kind=="Barracks" and not site_train.visible) or (s.kind=="Farmland" and not site_crop.visible) or (site_assign.visible and gameplay.required_role(s).is_empty())):open_site(site_idx);return
+	if s.complete and not s.destroyed and ((s.kind=="Barracks" and not site_train.visible) or (s.kind=="Farmland" and not site_crop.visible) or (site_assign.visible and gameplay.required_role(s).is_empty())):open_site(site_idx);return
 	gameplay_details.text=detail
 
 func world_click(e:InputEventMouseButton)->void:
@@ -1540,7 +1564,7 @@ func world_click(e:InputEventMouseButton)->void:
 		return
 	var nearest:=-1;var dist:=6.0
 	for i in gameplay.sites.size():
-		var d:float=p.distance_to(gameplay.sites[i].pos)
+		var d:float=gameplay.target_distance(gameplay.sites[i],p)
 		if d<dist:nearest=i;dist=d
 	# Select a nearby resident using projected screen positions.
 	var person:=-1;var pixels:=24.0
@@ -1649,3 +1673,66 @@ func gameplay_test()->void:
 	assert(gameplay.sites[idx].complete and residents.profiles[trainee].role=="Archer" and gameplay.difficulty==0)
 	for suffix in ["",".bak",".tmp"]:DirAccess.remove_absolute(save_path+suffix)
 	print("GAMEPLAY_PASS");get_tree().quit()
+
+func siege_test()->void:
+	new_world(42);resume();paused=true
+	gameplay.set_difficulty(0)
+	await get_tree().physics_frame
+	var wall:=-1
+	for i in gameplay.sites.size():
+		if gameplay.sites[i].kind=="Wall section" and not gameplay.sites[i].native.is_empty():
+			wall=i;break
+	assert(wall>=0)
+	var s:Dictionary=gameplay.sites[wall]
+	assert(gameplay.damage_site(wall,100.0) and s.health==80.0 and not s.destroyed)
+	assert(gameplay.damage_site(wall,100.0) and s.destroyed and s.health==0)
+	for n in world.siege_groups[s.native].nodes:
+		assert(not n.visible)
+		for child in n.get_children():
+			if child is StaticBody3D:assert(child.collision_layer==0)
+	assert(gameplay.visuals[wall].get_child_count()>=9)
+	save_path="user://siege_test.cfg";save_game();new_world(77);load_game()
+	assert(gameplay.sites[wall].destroyed and gameplay.sites[wall].health==0)
+	s=gameplay.sites[wall]
+	open_site(wall);assert(site_repair.visible)
+	var wood:int=construction.wood;var stone:int=construction.stone
+	site_repair.pressed.emit()
+	assert(s.repair and construction.wood==wood-5 and construction.stone==stone-18)
+	await get_tree().physics_frame
+	for _step in 1400:
+		gameplay.tick(.15)
+		if not s.destroyed:break
+	assert(not s.destroyed and s.health==180.0 and not s.repair)
+	for n in world.siege_groups[s.native].nodes:
+		assert(n.visible)
+		for child in n.get_children():
+			if child is StaticBody3D:assert(child.collision_layer==1)
+	# Player siege equipment is built by workers, then separately staffed.
+	assert(gameplay.place("Catapult",Vector2(30,30))=="")
+	var engine:int=gameplay.sites.size()-1
+	await get_tree().physics_frame
+	for _step in 1400:
+		gameplay.tick(.15)
+		if gameplay.sites[engine].complete:break
+	assert(gameplay.sites[engine].complete)
+	assert(gameplay.assign_count(engine,1,"Worker")==1)
+	assert(military.spawn_raid(true) and military.enemies[0].kind!="Raider")
+	var e:Node3D=military.actors[0]
+	e.position=Vector3(30,world.height(30,35),35)
+	var previous:float=military.enemies[0].health
+	for _step in 500:
+		gameplay.tick(.15)
+		if military.enemies[0].health<previous:break
+	assert(military.enemies[0].health<previous)
+	# Enemy siege damages a real structure rather than just residents.
+	var target:int=gameplay.nearest_structure(Vector2(0,28))
+	var old_hp:float=gameplay.sites[target].health
+	e.position=Vector3(0,world.height(0,28),28)
+	military.enemies[0].cooldown=0.0
+	await get_tree().physics_frame
+	military.tick(.1)
+	assert(gameplay.sites[target].health<old_hp)
+	save_game();new_world(42);load_game()
+	assert(gameplay.sites[engine].complete and military.enemies[0].kind!="Raider")
+	for suffix in ["",".bak",".tmp"]:DirAccess.remove_absolute(save_path+suffix)
+	print("SIEGE_PASS");get_tree().quit()
