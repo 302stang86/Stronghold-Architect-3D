@@ -1,0 +1,225 @@
+extends Node3D
+const CLASSES=["Swordsman","Spearman","Archer"]
+const ROLES=["Guard","Swordsman","Spearman","Archer"]
+const COSTS={"Swordsman":{"gold":15,"iron":2},"Spearman":{"gold":12,"wood":3,"iron":1},"Archer":{"gold":12,"wood":4,"cloth":2}}
+const RANGE={"Guard":2.2,"Swordsman":2.2,"Spearman":3.2,"Archer":15.0}
+const DAMAGE={"Guard":14.0,"Swordsman":20.0,"Spearman":17.0,"Archer":13.0}
+var residents:Node3D
+var ground:Node3D
+var economy:RefCounted
+var enemies:Array=[]
+var actors:Array[Node3D]=[]
+var orders:Dictionary={}
+var cooldowns:Dictionary={}
+var next_raid:=60.0
+var raids:=0
+var defeated:=0
+var elapsed:=0.0
+var message:="First raid in 60 simulated seconds."
+var auto_raids:=true
+
+func setup(w:Node3D,r:Node3D,e:RefCounted)->void:
+	ground=w;residents=r;economy=e
+
+func soldiers()->Array:
+	var result:Array=[]
+	for i in residents.profiles.size():
+		if residents.profiles[i].health>0 and residents.profiles[i].role in ROLES:result.append(i)
+	return result
+
+func train(i:int,role:String)->String:
+	if i<0 or i>=residents.profiles.size() or role not in CLASSES:return "Select a resident and class."
+	var p:Dictionary=residents.profiles[i]
+	if p.health<=0 or p.role=="Ruler":return "Select a living non-ruler resident."
+	if p.role==role:return "Already trained in this class."
+	for k in COSTS[role]:
+		if economy.amount(k)<COSTS[role][k]:return "Not enough "+k+"."
+	for k in COSTS[role]:economy.spend(k,COSTS[role][k])
+	p.role=role;p.job="Patrol";p.outfit="Leather armor" if role=="Archer" else "Chainmail"
+	residents.update_model(i);orders.erase(i)
+	return ""
+
+func order(indices:Array,kind:String,point:Vector2)->void:
+	for i in indices:
+		if i in soldiers():
+			orders[i]={"kind":kind,"point":point+Vector2(float(i%3-1)*1.5,float(i%2)*1.5)}
+
+func position2(a:Node3D)->Vector2:
+	return Vector2(a.position.x,a.position.z)
+
+func dry(point:Vector2)->bool:
+	return not (ground.has_method("has_natural_water") and ground.has_natural_water() and ground.height(point.x,point.y)<.2)
+
+func spawnpoint(i:int)->Vector2:
+	for radius in [32.0,24.0,18.0,12.0]:
+		for n in 16:
+			var a:=PI/2+float(i-2)*.07+float(n)*TAU/16
+			var p:Vector2=Vector2(cos(a),sin(a))*radius+Vector2(0,12)
+			if dry(p):return p
+	return Vector2(0,12)
+
+func make_enemy(p:Dictionary)->Node3D:
+	var a:=Node3D.new()
+	add_child(a)
+	var red:Material=residents.material("#952e28")
+	var steel:Material=residents.material("#74777a",.7)
+	residents.box(a,Vector3(0,.85,0),Vector3(.55,.9,.35),red)
+	residents.ball(a,Vector3(0,1.52,0),.22,steel)
+	for side in [-1,1]:
+		residents.box(a,Vector3(side*.16,.3,0),Vector3(.24,.6,.25),red)
+	residents.box(a,Vector3(.4,.8,0),Vector3(.08,.9,.1),steel)
+	var tag:=Label3D.new();tag.text="Raider";tag.font_size=26;tag.billboard=BaseMaterial3D.BILLBOARD_ENABLED;tag.modulate=Color("#ff8278");tag.position.y=2.2;a.add_child(tag)
+	a.position=Vector3(p.x,ground.height(p.x,p.z),p.z)
+	return a
+
+func spawn_raid()->bool:
+	if not enemies.is_empty():return false
+	raids+=1
+	for i in mini(6,2+raids):
+		var pos:=spawnpoint(i)
+		var p:Dictionary={"x":pos.x,"z":pos.y,"health":65.0,"cooldown":0.0}
+		enemies.append(p);actors.append(make_enemy(p))
+	next_raid=120.0
+	message="Raid %d: %d enemies approaching!"%[raids,enemies.size()]
+	return true
+
+func nearest_enemy(pos:Vector2,max_range:float)->int:
+	var best:=-1
+	for i in actors.size():
+		var d:=pos.distance_to(position2(actors[i]))
+		if d<=max_range:best=i;max_range=d
+	return best
+
+func nearest_resident(pos:Vector2)->int:
+	var best:=-1
+	var dist:=INF
+	for i in residents.profiles.size():
+		if residents.profiles[i].health<=0:continue
+		var d:=pos.distance_to(position2(residents.actors[i]))
+		if d<dist:best=i;dist=d
+	return best
+
+func clear_shot(a:Node3D,b:Node3D)->bool:
+	if not a.is_inside_tree():return false
+	return a.get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(a.position+Vector3.UP,b.position+Vector3.UP)).is_empty()
+
+func strike(i:int,target:int)->bool:
+	if i<0 or i>=residents.profiles.size() or target<0 or target>=enemies.size():return false
+	var p:Dictionary=residents.profiles[i]
+	var role:String=p.role
+	if p.health<=0 or cooldowns.get(i,0.0)>0:return false
+	var a:Node3D=residents.actors[i]
+	var b:=actors[target]
+	var reach:float=RANGE.get(role,2.0)
+	if position2(a).distance_to(position2(b))>reach or not clear_shot(a,b):return false
+	var dmg:float=DAMAGE.get(role,8.0)
+	enemies[target].health=maxf(0,enemies[target].health-dmg)
+	cooldowns[i]=1.5 if role=="Archer" else 1.0
+	a.rotation.y=atan2(a.position.x-b.position.x,a.position.z-b.position.z)
+	var beam:=MeshInstance3D.new()
+	var shape:=BoxMesh.new();shape.size=Vector3(.07,.07,maxf(.1,a.position.distance_to(b.position)))
+	beam.mesh=shape;beam.material_override=residents.material("#e6bd68" if role=="Archer" else "#dfe4eb")
+	add_child(beam);beam.position=(a.position+b.position)*.5+Vector3.UP
+	if a.position.distance_to(b.position)>.01:beam.look_at(b.position+Vector3.UP)
+	get_tree().create_timer(.12).timeout.connect(beam.queue_free)
+	if enemies[target].health<=0:
+		actors[target].queue_free();actors.remove_at(target);enemies.remove_at(target);defeated+=1
+		if enemies.is_empty():message="Raid repelled.";economy.produce("gold",15)
+	return true
+
+func direct_attack()->String:
+	var i:int=residents.controlled
+	if i<0:return "Enter direct control first."
+	var target:=nearest_enemy(position2(residents.actors[i]),RANGE.get(residents.profiles[i].role,2.0))
+	return "Attack landed." if strike(i,target) else "No clear target in range or weapon recovering."
+
+func enemy_move(i:int,dest:Vector2,dt:float)->void:
+	var a:=actors[i]
+	var start:=position2(a)
+	var dir:=start.direction_to(dest)
+	for angle in [0.0,.65,-.65,1.3,-1.3]:
+		var p:=start+dir.rotated(angle)*minf(2.1*dt,start.distance_to(dest))
+		if not dry(p):continue
+		var y:float=ground.height(p.x,p.y)
+		if absf(y-a.position.y)>1.1:continue
+		var candidate:=Vector3(p.x,y,p.y)
+		if not a.get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(a.position+Vector3.UP,candidate+Vector3.UP)).is_empty():continue
+		a.position=candidate;enemies[i].x=p.x;enemies[i].z=p.y
+		a.rotation.y=atan2(-dir.x,-dir.y)
+		return
+
+func tick(dt:float)->void:
+	elapsed+=dt
+	for key in cooldowns.keys():cooldowns[key]=maxf(0,cooldowns[key]-dt)
+	for key in orders.keys():
+		if key not in soldiers():orders.erase(key)
+	if enemies.is_empty() and auto_raids:
+		next_raid=maxf(0,next_raid-dt)
+		if next_raid<=0:spawn_raid()
+	for i in soldiers():
+		if i==residents.controlled:continue
+		var a:Node3D=residents.actors[i]
+		var p:Dictionary=residents.profiles[i]
+		if p.job=="Rest" or (p.job=="Hold" and not orders.has(i)):continue
+		var pos:=position2(a)
+		var patrol_points: Array[Vector2]=[Vector2(-7,17),Vector2(0,19),Vector2(7,17),Vector2(0,13)]
+		var default_point:Vector2=patrol_points[(int(elapsed/8)+i)%4] if p.job=="Patrol" else Vector2(0,18)
+		var cmd:Dictionary=orders.get(i,{"kind":"Defend","point":default_point})
+		var target:=nearest_enemy(pos,25.0 if cmd.kind!="Hold" else RANGE[p.role])
+		if cmd.kind=="Rally" and pos.distance_to(cmd.point)>.7:
+			var moving:bool=residents.move_actor(i,pos.direction_to(cmd.point),minf(2.4*dt,pos.distance_to(cmd.point)))
+			residents.animate(i,moving);continue
+		if target>=0:
+			if not strike(i,target) and cmd.kind!="Hold" and pos.distance_to(position2(actors[target]))>RANGE[p.role]*.85:
+				residents.animate(i,residents.move_actor(i,pos.direction_to(position2(actors[target])),minf(2.4*dt,pos.distance_to(position2(actors[target])))))
+		elif cmd.kind!="Hold" and pos.distance_to(cmd.point)>.5:
+			residents.animate(i,residents.move_actor(i,pos.direction_to(cmd.point),minf(2.4*dt,pos.distance_to(cmd.point))))
+	for i in enemies.size():
+		var p:Dictionary=enemies[i]
+		p.cooldown=maxf(0,p.cooldown-dt)
+		var pos:=position2(actors[i])
+		var target:=nearest_resident(pos)
+		if target<0:continue
+		var a:Node3D=residents.actors[target]
+		if pos.distance_to(position2(a))>1.9:
+			var destination:=position2(a)
+			if not ground.has_method("has_natural_water") and pos.y>23 and destination.y<22:
+				destination=Vector2(0,20) if absf(pos.x)<2.0 else Vector2(0,25)
+			enemy_move(i,destination,dt)
+		elif p.cooldown<=0 and clear_shot(actors[i],a):
+			var person:Dictionary=residents.profiles[target]
+			var protection:float={"Tunic":1.0,"Robe":1.0,"Leather armor":.8,"Chainmail":.6,"Plate armor":.4}.get(person.outfit,1.0)
+			person.health=maxf(0,person.health-12*protection);p.cooldown=1.4
+			if person.health<=0:
+				orders.erase(target);cooldowns.erase(target)
+				a.hide();message=person.name+" fell in battle."
+
+func snapshot()->Dictionary:
+	return {"version":1,"enemies":enemies.duplicate(true),"orders":orders.duplicate(true),"cooldowns":cooldowns.duplicate(true),"next_raid":next_raid,"raids":raids,"defeated":defeated,"auto_raids":auto_raids}
+
+static func valid(d:Variant)->bool:
+	if not d is Dictionary or d.get("version")!=1 or not d.get("enemies") is Array or d.enemies.size()>6 or not d.get("orders") is Dictionary or not d.get("cooldowns") is Dictionary:return false
+	if not d.get("auto_raids") is bool:return false
+	for k in ["raids","defeated"]:
+		if not d.get(k) is int or d[k]<0:return false
+	if not number(d.get("next_raid"),0,120):return false
+	for p in d.enemies:
+		if not p is Dictionary or not number(p.get("x"),-512,512) or not number(p.get("z"),-512,512) or not number(p.get("health"),.001,65) or not number(p.get("cooldown"),0,2):return false
+	for i in d.orders:
+		if not i is int or i<0 or i>=50:return false
+		var o=d.orders[i]
+		if not o is Dictionary or o.get("kind") not in ["Hold","Defend","Rally"] or not o.get("point") is Vector2 or not o.point.is_finite() or o.point.length()>730:return false
+	for i in d.cooldowns:
+		if not i is int or i<0 or i>=50 or not number(d.cooldowns[i],0,2):return false
+	return true
+
+static func number(v:Variant,lo:float,hi:float)->bool:
+	return (v is float or v is int) and is_finite(float(v)) and v>=lo and v<=hi
+
+func restore(d:Dictionary)->void:
+	for a in actors:a.queue_free()
+	actors.clear()
+	enemies=d.enemies.duplicate(true);orders=d.orders.duplicate(true);cooldowns=d.cooldowns.duplicate(true)
+	next_raid=d.next_raid;raids=d.raids;defeated=d.defeated;auto_raids=d.auto_raids
+	for p in enemies:actors.append(make_enemy(p))
+	message="Military progress restored."

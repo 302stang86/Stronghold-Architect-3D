@@ -80,6 +80,7 @@ func cycle()->void:
 	for _i in workers.get("Scholar",0):produce("research",3 if "Library" in construction.rooms.values() else 1)
 	for _i in workers.get("Servant",0):produce("gold",2)
 	for p in residents.profiles:
+		if p.health<=0:continue
 		var cost:int=[1,2,3][ration]
 		if spend("food",cost):
 			p.hunger=clampf(p.hunger+[2,8,12][ration],0,100)
@@ -91,15 +92,17 @@ func cycle()->void:
 		if p.job=="Rest":p.energy=clampf(p.energy+12,0,100)
 		else:p.energy=clampf(p.energy-1,0,100)
 	if workers.get("Healer",0)>0:
-		for p in residents.profiles:p.health=clampf(p.health+2,0,100)
+		for p in residents.profiles:
+			if p.health>0:p.health=clampf(p.health+2,0,100)
 
 func morale()->float:
 	var total:=0.0
-	for p in residents.profiles:total+=p.morale
-	return total/maxi(1,residents.profiles.size())
+	for p in residents.profiles:
+		if p.health>0:total+=p.morale
+	return total/maxi(1,living())
 
 func recruit()->String:
-	if residents.profiles.size()>=housing():return "No housing available. Add beds to bedrooms or barracks."
+	if living()>=housing():return "No housing available. Add beds to bedrooms or barracks."
 	if morale()<40:return "Morale too low."
 	if amount("gold")<20 or amount("food")<10:return "Requires 20 gold and 10 food."
 	if not residents.recruit():return "Population limit reached."
@@ -119,3 +122,9 @@ static func valid(d:Variant)->bool:
 func restore(d:Dictionary)->void:
 	stock=d.stock.duplicate();elapsed=d.elapsed;ration=d.ration;cycles=d.cycles
 	report.clear()
+
+func living()->int:
+	var count:=0
+	for p in residents.profiles:
+		if p.health>0:count+=1
+	return count

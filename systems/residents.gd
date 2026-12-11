@@ -1,5 +1,5 @@
 extends Node3D
-const ROLES=["Ruler","Guard","Worker","Servant","Scout","Farmer","Builder","Lumberjack","Miner","Blacksmith","Cook","Healer","Scholar","Archer"]
+const ROLES=["Ruler","Guard","Worker","Servant","Scout","Farmer","Builder","Lumberjack","Miner","Blacksmith","Cook","Healer","Scholar","Archer","Swordsman","Spearman"]
 const OUTFITS=["Tunic","Robe","Leather armor","Chainmail","Plate armor"]
 const HAIR=["Short","Long","Bald","Hood"]
 const PERSONALITIES=["Calm","Brave","Diligent","Curious"]
@@ -81,9 +81,17 @@ func model(i:int)->Node3D:
 		var arm:=Node3D.new();arm.name="ArmL" if side<0 else "ArmR";body.add_child(arm);arm.position=Vector3(side*.32,1.35,0)
 		box(arm,Vector3(0,-.24,0),Vector3(.19,.48,.2),cloth)
 		ball(arm,Vector3(0,-.5,0),.095,skin)
-	if p.role in ["Guard","Archer"]:
-		box(body,Vector3(.4,.85,.1),Vector3(.07,.85,.09),iron)
+	if p.role in ["Guard","Archer","Swordsman","Spearman"]:
+		if p.role=="Archer":
+			var bow:=TorusMesh.new();bow.inner_radius=.29;bow.outer_radius=.34
+			var bow_mesh:=mesh(body,bow,Vector3(.43,.95,-.12),leather)
+			bow_mesh.rotation.x=PI/2;bow_mesh.scale=Vector3(.65,1,1.6)
+		elif p.role=="Spearman":
+			box(body,Vector3(.42,1.1,.1),Vector3(.07,1.85,.07),leather)
+			box(body,Vector3(.42,2.08,.1),Vector3(.12,.28,.09),iron)
+		else:box(body,Vector3(.4,.85,.1),Vector3(.07,.85,.09),iron)
 	a.position=Vector3(p.x,ground.height(p.x,p.z),p.z)
+	a.visible=p.health>0
 	return a
 
 func rebuild()->void:
@@ -153,9 +161,11 @@ func tick(delta:float,direct_dir:Vector2,simulation:bool)->void:
 	for i in actors.size():
 		var p:Dictionary=profiles[i]
 		var walking:=false
+		if p.health<=0:
+			actors[i].hide();continue
 		if i==controlled:
 			walking=move_actor(i,direct_dir,delta*4.5)
-		elif simulation and p.job!="Hold":
+		elif simulation and p.job!="Hold" and p.role not in ["Guard","Archer","Swordsman","Spearman"]:
 			var a:=actors[i]
 			var pos:=Vector2(a.position.x,a.position.z)
 			if pos.distance_to(targets[i])<.8:
@@ -170,11 +180,14 @@ func tick(delta:float,direct_dir:Vector2,simulation:bool)->void:
 		animate(i,walking)
 
 func recruit()->bool:
-	if profiles.size()>=50:return false
 	var i:=profiles.size()
+	for j in profiles.size():
+		if profiles[j].health<=0:i=j;break
+	if i>=50:return false
 	var p:Dictionary=profiles[0].duplicate(true)
 	p.merge({"name":"Settler %02d"%(i+1),"role":"Worker","outfit":"Tunic","hair":"Short","color":COLORS[i%COLORS.size()],"height":1.0,"width":1.0,"skin":i%3,"personality":"Calm","health":100.0,"energy":100.0,"hunger":80.0,"morale":80.0,"x":-8.0+float(i%10)*1.5,"z":12.0,"job":"Automatic"},true)
-	profiles.append(p)
-	actors.append(model(i))
-	targets.append(Vector2(p.x,p.z))
+	if i<profiles.size():
+		profiles[i]=p;update_model(i);targets[i]=Vector2(p.x,p.z)
+	else:
+		profiles.append(p);actors.append(model(i));targets.append(Vector2(p.x,p.z))
 	return true

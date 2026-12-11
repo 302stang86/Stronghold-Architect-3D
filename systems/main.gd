@@ -1,5 +1,15 @@
 extends Node3D
 
+const Military = preload("res://systems/military.gd")
+var military: Node3D
+var military_panel: Control
+var military_stats: Label
+var military_notice: Label
+var military_picker: OptionButton
+var class_picker: OptionButton
+var auto_raid_check: CheckButton
+var rally_pending:=false
+var military_alert: Label
 const Economy = preload("res://systems/economy.gd")
 var economy: RefCounted
 var economy_panel: Control
@@ -117,6 +127,7 @@ func _ready() -> void:
 	make_construction()
 	make_residents()
 	make_economy()
+	make_military()
 	apply_settings()
 	new_world(42)
 	update_camera()
@@ -135,6 +146,8 @@ func _ready() -> void:
 		call_deferred("resident_test")
 	elif "--economy-test" in OS.get_cmdline_user_args():
 		call_deferred("economy_test")
+	elif "--military-test" in OS.get_cmdline_user_args():
+		call_deferred("military_test")
 
 func label(parent: Node,text_value: String, size: int=18) -> Label:
 	var l:=Label.new()
@@ -196,16 +209,17 @@ func make_hud() -> void:
 	hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	hud.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	ui.add_child(hud)
-	var top:=panel_at(14,14,850,55)
+	var top:=panel_at(14,14,1000,55)
 	top.reparent(hud)
 	var row:=HBoxContainer.new()
 	row.add_theme_constant_override("separation",16)
 	top.add_child(row)
-	label(row,"STRONGHOLD  /  PHASE 5",17)
+	label(row,"STRONGHOLD  /  PHASE 6",17)
 	clock_label=label(row,"Day 1  •  08:00",17)
 	button(row,"Build (B)",toggle_construction)
 	button(row,"People (N)",toggle_residents)
 	button(row,"Economy (M)",toggle_economy)
+	button(row,"Military (K)",toggle_military)
 	button(row,"Menu",show_menu)
 	var bottom:=panel_at(14,550,700,125)
 	bottom.reparent(hud)
@@ -220,6 +234,8 @@ func make_hud() -> void:
 	button(controls,"Save settlement",save_game)
 	button(controls,"Center camera",func(): focus=Vector3.ZERO; distance=72; yaw=0.65; update_camera())
 	hud_status=label(v,"Use Save settlement or F5 to save.",15)
+	military_alert=label(v,"",14)
+	military_alert.modulate=Color("#ffcb91")
 
 func make_settings() -> void:
 	settings_panel=panel_at(450,145,410,415)
@@ -274,6 +290,7 @@ func new_world(value: int) -> void:
 	reset_construction()
 	reset_residents(value)
 	reset_economy()
+	reset_military()
 	current_seed=value
 	focus=Vector3.ZERO
 	yaw=0.65
@@ -300,7 +317,8 @@ func feedback(message: String, success: bool) -> void:
 
 func save_game() -> void:
 	var snapshot:=ConfigFile.new()
-	snapshot.set_value("settlement","version",6)
+	snapshot.set_value("settlement","version",7)
+	snapshot.set_value("settlement","military",military.snapshot())
 	snapshot.set_value("settlement","economy",economy.snapshot())
 	snapshot.set_value("settlement","residents",residents.snapshot())
 	snapshot.set_value("settlement","construction",construction.snapshot())
@@ -346,6 +364,7 @@ func load_game() -> void:
 		refresh_resident_picker()
 	if snapshot.get_value("settlement","version")>=6:
 		economy.restore(snapshot.get_value("settlement","economy"))
+	if snapshot.get_value("settlement","version")>=7:military.restore(snapshot.get_value("settlement","military"))
 	day_seconds=float(snapshot.get_value("settlement","day_seconds"))
 	focus=snapshot.get_value("camera","focus")
 	yaw=float(snapshot.get_value("camera","yaw"))
@@ -360,8 +379,9 @@ func load_game() -> void:
 	feedback(("Backup restored" if recovered else "Settlement loaded")+" • Seed %d • Press Space to resume"%current_seed,true)
 
 func read_valid(snapshot: ConfigFile,path: String) -> bool:
-	if snapshot.load(path)!=OK or snapshot.get_value("settlement","version",0) not in [1,2,3,4,5,6]: return false
-	if snapshot.get_value("settlement","version")==6 and not Economy.valid(snapshot.get_value("settlement","economy",null)): return false
+	if snapshot.load(path)!=OK or snapshot.get_value("settlement","version",0) not in [1,2,3,4,5,6,7]: return false
+	if snapshot.get_value("settlement","version")==7 and not Military.valid(snapshot.get_value("settlement","military",null)): return false
+	if snapshot.get_value("settlement","version")>=6 and not Economy.valid(snapshot.get_value("settlement","economy",null)): return false
 	if snapshot.get_value("settlement","version")>=5 and not Residents.valid(snapshot.get_value("settlement","residents",null)): return false
 	if snapshot.get_value("settlement","version")>=4 and not Construction.valid(snapshot.get_value("settlement","construction",null)): return false
 	if (snapshot.get_value("settlement","version")==3 or snapshot.has_section_key("settlement","map")) and not MapEditor.valid(snapshot.get_value("settlement","map",null)): return false
@@ -387,6 +407,7 @@ func resume() -> void:
 	hud.show()
 
 func show_menu() -> void:
+	military_panel.hide();rally_pending=false
 	if direct_mode: end_direct()
 	economy_panel.hide()
 	resident_panel.hide()
@@ -426,6 +447,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		else: resume()
 	if not running: return
 	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode==KEY_K: toggle_military(); return
+		if event.keycode==KEY_F and direct_mode:
+			if not paused:feedback(military.direct_attack(),true)
+			return
 		if event.keycode==KEY_M: toggle_economy(); return
 		if event.keycode==KEY_N: toggle_residents(); return
 		if event.keycode==KEY_C:
@@ -434,6 +459,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_B:
 		toggle_construction()
+		return
+	if rally_pending and event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_LEFT:
+		var hit:=strategy_point(event.position)
+		if hit.is_finite():
+			military.order(military_selection(),"Rally",hit);rally_pending=false;military_notice.text="Rally order issued."
 		return
 	if building and event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_LEFT:
 		construction_click(event.position)
@@ -473,6 +503,10 @@ func _process(delta: float) -> void:
 	if not paused:
 		day_seconds+=delta*speed
 		economy.advance(delta*speed)
+		military.tick(delta*speed)
+		if direct_mode and residents.profiles[residents.controlled].health<=0:end_direct()
+	military_alert.text=military.message if military.enemies.size()>0 else ("Next raid: %.0f s"%military.next_raid if military.auto_raids else "Automatic raids disabled")
+	if military_panel.visible:refresh_military_stats()
 	if economy_panel.visible: refresh_economy()
 	if construction_panel.visible: construction_resources.text="Wood %d  |  Stone %d  |  Gold %d"%[construction.wood,construction.stone,construction.gold]
 	clock_label.text=clock_text()
@@ -759,6 +793,7 @@ func install_custom_map(data: Dictionary) -> void:
 	reset_construction()
 	reset_residents(str(data.seed).to_int())
 	reset_economy()
+	reset_military()
 	custom_map=data.duplicate(true)
 	current_seed=str(data.seed).to_int()
 
@@ -839,6 +874,7 @@ func make_construction() -> void:
 
 func toggle_construction() -> void:
 	if not running:return
+	military_panel.hide();rally_pending=false
 	if direct_mode: end_direct()
 	economy_panel.hide()
 	resident_panel.hide()
@@ -928,7 +964,7 @@ func make_residents()->void:
 func refresh_resident_picker()->void:
 	var previous:=maxi(0,resident_picker.selected)
 	resident_picker.clear()
-	for p in residents.profiles:resident_picker.add_item(p.name+" • "+p.role)
+	for p in residents.profiles:resident_picker.add_item(p.name+" • "+p.role+(" (fallen)" if p.health<=0 else ""))
 	resident_picker.select(mini(previous,residents.profiles.size()-1))
 	show_resident()
 
@@ -952,14 +988,20 @@ func apply_resident()->void:
 	var i:=resident_picker.selected
 	if i<0:return
 	var p:Dictionary=residents.profiles[i]
+	if p.health<=0:return
 	if not resident_name.text.strip_edges().is_empty():p.name=resident_name.text.strip_edges()
-	p.role=Residents.ROLES[role_picker.selected];p.outfit=Residents.OUTFITS[outfit_picker.selected];p.hair=Residents.HAIR[hair_picker.selected];p.color=Residents.COLORS[color_picker.selected];p.skin=skin_picker.selected
+	var chosen_role:String=Residents.ROLES[role_picker.selected]
+	if chosen_role in Military.CLASSES and chosen_role!=p.role:
+		var err:String=military.train(i,chosen_role)
+		if not err.is_empty():feedback(err,false);return
+	p.role=chosen_role;p.outfit=Residents.OUTFITS[outfit_picker.selected];p.hair=Residents.HAIR[hair_picker.selected];p.color=Residents.COLORS[color_picker.selected];p.skin=skin_picker.selected
 	p.height=height_picker.value;p.width=width_picker.value;p.personality=Residents.PERSONALITIES[personality_picker.selected];p.job=job_picker.get_item_text(job_picker.selected)
 	residents.update_model(i);refresh_resident_picker()
 	feedback("Character profile updated",true)
 
 func toggle_residents()->void:
 	if not running:return
+	military_panel.hide();rally_pending=false
 	if direct_mode:end_direct()
 	economy_panel.hide()
 	building=false;construction_panel.hide()
@@ -969,10 +1011,12 @@ func toggle_residents()->void:
 func start_direct()->void:
 	if not running or direct_mode:return
 	var i:=maxi(0,resident_picker.selected)
+	if residents.profiles[i].health<=0:feedback("This resident has fallen.",false);return
+	military_panel.hide();rally_pending=false
 	direct_camera={"focus":focus,"yaw":yaw,"distance":distance}
 	residents.controlled=i;direct_mode=true
 	economy_panel.hide();resident_panel.hide();building=false;construction_panel.hide()
-	feedback("Direct control: "+residents.profiles[i].name+" • WASD move, Q/E rotate, C return",true)
+	feedback("Direct control: "+residents.profiles[i].name+" • WASD move, Q/E rotate, F attack, C return",true)
 	update_camera()
 
 func end_direct()->void:
@@ -1043,6 +1087,7 @@ func make_economy()->void:
 
 func toggle_economy()->void:
 	if not running:return
+	military_panel.hide();rally_pending=false
 	if direct_mode:end_direct()
 	building=false;construction_panel.hide();resident_panel.hide()
 	economy_panel.visible=not economy_panel.visible
@@ -1051,7 +1096,7 @@ func toggle_economy()->void:
 		refresh_economy()
 
 func refresh_economy()->void:
-	var lines:Array[String]=["Population: %d / %d"%[residents.profiles.size(),economy.housing()],"Morale: %.0f%%  |  Cycle: %d"%[economy.morale(),economy.cycles],"Storage per resource: %d"%economy.capacity(),""]
+	var lines:Array[String]=["Population: %d / %d"%[economy.living(),economy.housing()],"Morale: %.0f%%  |  Cycle: %d"%[economy.morale(),economy.cycles],"Storage per resource: %d"%economy.capacity(),""]
 	for k in ["wood","stone","gold","food","grain","ore","iron","cloth","leather","tools","research"]:
 		var change:int=economy.report.get(k,0)
 		lines.append("%s: %d  (%+d)"%[k.capitalize(),economy.amount(k),change])
@@ -1101,4 +1146,137 @@ func economy_test()->void:
 	assert(economy.snapshot()==data and construction.wood==wood and residents.profiles.size()==12)
 	for suffix in ["",".bak",".tmp"]:DirAccess.remove_absolute(save_path+suffix)
 	print("ECONOMY_PASS")
+	get_tree().quit()
+
+func reset_military()->void:
+	military=Military.new()
+	world.add_child(military)
+	military.setup(world,residents,economy)
+	military_panel.hide();rally_pending=false
+
+func make_military()->void:
+	military_panel=panel_at(930,80,340,600)
+	var scroll:=ScrollContainer.new()
+	scroll.custom_minimum_size=Vector2(310,560)
+	scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	military_panel.add_child(scroll)
+	var v:=VBoxContainer.new();v.size_flags_horizontal=Control.SIZE_EXPAND_FILL;scroll.add_child(v)
+	label(v,"MILITARY / DEFENSE",20)
+	military_stats=label(v,"",15)
+	label(v,"Resident / squad",14)
+	military_picker=choice(v,[])
+	label(v,"Train selected resident",14)
+	class_picker=choice(v,Military.CLASSES)
+	button(v,"Train (see cost below)",func():
+		var err:String=military.train(military_picker.selected-1,Military.CLASSES[class_picker.selected])
+		military_notice.text="Training complete." if err.is_empty() else err
+		refresh_military_picker();refresh_resident_picker())
+	label(v,"Sword: 15 gold, 2 iron\nSpear: 12 gold, 3 wood, 1 iron\nBow: 12 gold, 4 wood, 2 cloth",14)
+	button(v,"Defend settlement",func():military.order(military_selection(),"Defend",Vector2(0,18));military_notice.text="Defend order issued.")
+	button(v,"Hold position",func():military.order(military_selection(),"Hold",Vector2.ZERO);military_notice.text="Hold order issued.")
+	button(v,"Rally to map location",func():rally_pending=true;military_notice.text="Click dry terrain to issue rally order.")
+	auto_raid_check=CheckButton.new();auto_raid_check.text="Automatic raids";v.add_child(auto_raid_check)
+	auto_raid_check.toggled.connect(func(on):military.auto_raids=on)
+	button(v,"Start test raid",func():military_notice.text="Raid started." if military.spawn_raid() else "Raid already active.")
+	military_notice=label(v,"",14);military_notice.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	button(v,"Close",toggle_military)
+	military_panel.hide()
+
+func military_selection()->Array:
+	if military_picker.selected<=0:return military.soldiers()
+	return [military_picker.selected-1]
+
+func refresh_military_picker()->void:
+	var prev:=maxi(0,military_picker.selected)
+	military_picker.clear();military_picker.add_item("All soldiers")
+	for p in residents.profiles:military_picker.add_item(p.name+" / "+p.role+(" (fallen)" if p.health<=0 else ""))
+	military_picker.select(mini(prev,military_picker.item_count-1))
+
+func refresh_military_stats()->void:
+	military_stats.text="Soldiers: %d  |  Fallen: %d\nRaid: %d  |  Enemies: %d\nDefeated: %d  |  Next: %.0f s\n%s"%[military.soldiers().size(),residents.profiles.size()-economy.living(),military.raids,military.enemies.size(),military.defeated,military.next_raid,military.message]
+	military_stats.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+
+func toggle_military()->void:
+	if not running:return
+	if direct_mode:end_direct()
+	economy_panel.hide();resident_panel.hide();construction_panel.hide();building=false;rally_pending=false
+	military_panel.visible=not military_panel.visible
+	if military_panel.visible:
+		refresh_military_picker();auto_raid_check.set_pressed_no_signal(military.auto_raids);refresh_military_stats()
+
+func strategy_point(screen:Vector2)->Vector2:
+	var origin:=camera.project_ray_origin(screen)
+	var ray:=camera.project_ray_normal(screen)
+	if absf(ray.y)<.001:return Vector2.INF
+	var t:=-origin.y/ray.y
+	for _i in 5:
+		var p:=origin+ray*t
+		t=(world.height(p.x,p.z)-origin.y)/ray.y
+	var hit:=origin+ray*t
+	var point:=Vector2(hit.x,hit.z)
+	var bound:float=float(custom_map.get("size",256))/2-2
+	if t<0 or absf(point.x)>bound or absf(point.y)>bound or not military.dry(point):return Vector2.INF
+	return point
+
+func military_test()->void:
+	new_world(42);resume();paused=true
+	toggle_military();assert(military_panel.visible)
+	var old_gold:int=construction.gold
+	assert(military.train(3,"Archer")=="")
+	assert(construction.gold==old_gold-12 and residents.profiles[3].role=="Archer")
+	assert(military.train(4,"Swordsman")!="")
+	economy.stock.iron=5
+	assert(military.train(4,"Swordsman")=="")
+	assert(military.train(5,"Spearman")=="")
+	military.order(military.soldiers(),"Hold",Vector2.ZERO)
+	assert(military.orders.size()==5)
+	assert(military.spawn_raid() and military.enemies.size()==3)
+	assert(not military.spawn_raid())
+	await get_tree().physics_frame
+	var a:Node3D=residents.actors[3]
+	var target:Node3D=military.actors[0]
+	target.position=a.position+Vector3(1,0,0)
+	military.enemies[0].x=target.position.x;military.enemies[0].z=target.position.z
+	assert(military.strike(3,0))
+	assert(military.enemies[0].health==52.0)
+	assert(not military.strike(3,0))
+	residents.profiles[6].health=0.0
+	economy.cycle()
+	assert(residents.profiles[6].health==0.0)
+	var data:Dictionary=military.snapshot()
+	assert(Military.valid(data))
+	save_path="user://military_test.cfg";save_game();new_world(123);load_game()
+	var restored:Dictionary=military.snapshot()
+	for k in data:
+		if k!="enemies":assert(restored[k]==data[k])
+	for i in data.enemies.size():
+		for k in data.enemies[i]:assert(is_equal_approx(float(restored.enemies[i][k]),float(data.enemies[i][k])))
+	assert(residents.profiles[6].health==0.0)
+	assert(military.enemies.size()==3)
+	military.enemies[0].health=1.0
+	military.cooldowns.clear()
+	residents.controlled=3
+	assert(military.direct_attack()=="Attack landed.")
+	assert(military.defeated==1 and military.enemies.size()==2)
+	residents.controlled=-1
+	# Enemy attack verifies armor mitigation, actual casualty, and automatic raid countdown.
+	await get_tree().physics_frame
+	for p in residents.profiles:p.job="Rest"
+	var victim:Node3D=residents.actors[4]
+	victim.position=Vector3(0,world.height(0,15),15)
+	military.actors[0].position=victim.position+Vector3(.6,0,0)
+	military.enemies[0].cooldown=0.0
+	var hp:float=residents.profiles[4].health
+	military.tick(.1)
+	assert(is_equal_approx(residents.profiles[4].health,hp-7.2))
+	residents.profiles[4].health=1.0
+	military.enemies[0].cooldown=0.0
+	military.tick(.1)
+	assert(residents.profiles[4].health==0 and not victim.visible)
+	new_world(42);paused=true
+	await get_tree().physics_frame
+	military.next_raid=.1;military.tick(.2)
+	assert(military.raids==1 and military.enemies.size()==3)
+	for suffix in ["",".bak",".tmp"]:DirAccess.remove_absolute(save_path+suffix)
+	print("MILITARY_PASS")
 	get_tree().quit()
