@@ -129,7 +129,7 @@ func begin(tier:int,indices:Array)->String:
 	if active>=0 or tier<0 or tier>=3 or not records[tier].discovered:return "Discover a dungeon entrance first."
 	var chosen:Array=[]
 	for i in indices:
-		if i is int and i>=0 and i<residents.profiles.size() and residents.profiles[i].health>0 and i not in chosen:chosen.append(i)
+		if i is int and i>=0 and i<residents.profiles.size() and residents.profiles[i].health>0 and not residents.away.has(i) and i not in chosen:chosen.append(i)
 	if chosen.is_empty() or chosen.size()>4:return "Select 1–4 living residents."
 	active=tier;party=chosen;leader=0;pending.clear();gear.clear();attack_cd=0;assist_cd.clear();exit_requested=false
 	records[tier].visits+=1

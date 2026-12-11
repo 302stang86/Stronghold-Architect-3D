@@ -71,6 +71,9 @@ jobs:
           timeout 90 godot --headless -- --dungeon-test | tee dungeon-test.log
           grep -q DUNGEON_PASS dungeon-test.log
           rm dungeon-test.log
+          timeout 90 godot --headless -- --kingdom-test | tee kingdom-test.log
+          grep -q KINGDOM_PASS kingdom-test.log
+          rm kingdom-test.log
       - name: Export native Windows executable
         run: |
           mkdir -p build
@@ -79,7 +82,7 @@ jobs:
           file build/StrongholdArchitect3D.exe
       - uses: actions/upload-artifact@v4
         with:
-          name: Phase 8
+          name: Phase 9
           path: build/
           if-no-files-found: error
           retention-days: 30

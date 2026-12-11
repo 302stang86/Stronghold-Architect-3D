@@ -1,5 +1,14 @@
 extends Node3D
 
+const Kingdom = preload("res://systems/kingdom.gd")
+var kingdom:RefCounted
+var kingdom_panel:Control
+var kingdom_map:Control
+var kingdom_info:Label
+var kingdom_army:ItemList
+var kingdom_goods:OptionButton
+var kingdom_target:=1
+var kingdom_buttons:Array[Button]=[]
 const Dungeons = preload("res://systems/dungeons.gd")
 var dungeons:Node3D
 var dungeon_panel:Control
@@ -172,6 +181,7 @@ func _ready() -> void:
 	make_military()
 	make_gameplay()
 	make_dungeons()
+	make_kingdom()
 	selection_box=ColorRect.new();selection_box.color=Color(.5,.85,.4,.22);selection_box.mouse_filter=Control.MOUSE_FILTER_IGNORE;ui.add_child(selection_box);selection_box.hide()
 	# Older regression tests still exercise historical lower-level subsystems.
 	legacy_test=Array(OS.get_cmdline_user_args()).any(func(a):return a in ["--smoke-test","--persistence-write","--persistence-read","--map-test","--construction-test","--resident-test","--economy-test","--military-test"])
@@ -195,6 +205,8 @@ func _ready() -> void:
 		call_deferred("economy_test")
 	elif "--military-test" in OS.get_cmdline_user_args():
 		call_deferred("military_test")
+	elif "--kingdom-test" in OS.get_cmdline_user_args():
+		call_deferred("kingdom_test")
 	elif "--dungeon-test" in OS.get_cmdline_user_args():
 		call_deferred("dungeon_test")
 	elif "--siege-test" in OS.get_cmdline_user_args():
@@ -269,13 +281,14 @@ func make_hud() -> void:
 	var row:=HBoxContainer.new()
 	row.add_theme_constant_override("separation",16)
 	top.add_child(row)
-	label(row,"STRONGHOLD  /  PHASE 8",17)
+	label(row,"STRONGHOLD  /  PHASE 9",17)
 	clock_label=label(row,"Day 1  •  08:00",17)
 	button(row,"Build (B)",toggle_construction)
 	button(row,"People (N)",toggle_residents)
 	button(row,"Economy (M)",toggle_economy)
 	button(row,"Military (K)",toggle_military)
 	button(row,"Dungeons (J)",open_dungeon_panel)
+	button(row,"Kingdom (L)",open_kingdom)
 	button(row,"Menu",show_menu)
 	var resource_panel:=panel_at(14,85,850,48)
 	resource_panel.reparent(hud)
@@ -352,6 +365,7 @@ func new_world(value: int) -> void:
 	reset_military()
 	reset_gameplay(value,true)
 	reset_dungeons(value)
+	reset_kingdom(value)
 	current_seed=value
 	focus=Vector3.ZERO
 	yaw=0.65
@@ -381,9 +395,10 @@ func save_game() -> void:
 	if is_instance_valid(dungeons) and dungeons.active>=0:
 		dungeon_status.text="Return to the settlement before saving.";return
 	var snapshot:=ConfigFile.new()
-	snapshot.set_value("settlement","version",10 if is_instance_valid(dungeons) else 9 if is_instance_valid(gameplay) else 7)
+	snapshot.set_value("settlement","version",11 if kingdom!=null else 10 if is_instance_valid(dungeons) else 9 if is_instance_valid(gameplay) else 7)
 	if is_instance_valid(gameplay):snapshot.set_value("settlement","gameplay",gameplay.snapshot())
 	if is_instance_valid(dungeons):snapshot.set_value("settlement","dungeons",dungeons.snapshot())
+	if kingdom!=null:snapshot.set_value("settlement","kingdom",kingdom.snapshot())
 	snapshot.set_value("settlement","military",military.snapshot())
 	snapshot.set_value("settlement","economy",economy.snapshot())
 	snapshot.set_value("settlement","residents",residents.snapshot())
@@ -437,6 +452,7 @@ func load_game() -> void:
 			gameplay.jobs.clear()
 			gameplay.difficulty=1 if military.auto_raids else 0
 	if is_instance_valid(dungeons) and snapshot.get_value("settlement","version")>=10:dungeons.restore(snapshot.get_value("settlement","dungeons"))
+	if kingdom!=null and snapshot.get_value("settlement","version")>=11:kingdom.restore(snapshot.get_value("settlement","kingdom"))
 	day_seconds=float(snapshot.get_value("settlement","day_seconds"))
 	focus=snapshot.get_value("camera","focus")
 	yaw=float(snapshot.get_value("camera","yaw"))
@@ -451,7 +467,8 @@ func load_game() -> void:
 	feedback(("Backup restored" if recovered else "Settlement loaded")+" • Seed %d • Press Space to resume"%current_seed,true)
 
 func read_valid(snapshot: ConfigFile,path: String) -> bool:
-	if snapshot.load(path)!=OK or snapshot.get_value("settlement","version",0) not in [1,2,3,4,5,6,7,8,9,10]: return false
+	if snapshot.load(path)!=OK or snapshot.get_value("settlement","version",0) not in [1,2,3,4,5,6,7,8,9,10,11]: return false
+	if snapshot.get_value("settlement","version")>=11 and not Kingdom.valid(snapshot.get_value("settlement","kingdom",null)):return false
 	if snapshot.get_value("settlement","version")>=10 and not Dungeons.valid(snapshot.get_value("settlement","dungeons",null)):return false
 	if snapshot.get_value("settlement","version")>=8 and not Gameplay.valid(snapshot.get_value("settlement","gameplay",null)): return false
 	if snapshot.get_value("settlement","version")>=7 and not Military.valid(snapshot.get_value("settlement","military",null)): return false
@@ -481,6 +498,7 @@ func resume() -> void:
 	hud.show()
 
 func show_menu() -> void:
+	kingdom_panel.hide()
 	dungeon_panel.hide()
 	gameplay_panel.hide();template_mode=false
 	dragging_units=false;selection_box.hide()
@@ -517,6 +535,11 @@ func update_camera() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if is_instance_valid(dungeons) and dungeons.active>=0:
 		dungeon_input(event);return
+	if kingdom_panel.visible:
+		if event is InputEventKey and event.pressed and event.keycode in [KEY_ESCAPE,KEY_L]:kingdom_panel.hide()
+		elif event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_SPACE:paused=not paused
+		elif event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_F5:save_game()
+		return
 	if editor_active:
 		editor_input(event)
 		return
@@ -533,6 +556,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		if event.keycode==KEY_TAB and not direct_mode:
 			strategy_top=not strategy_top;update_camera();return
+		if event.keycode==KEY_L:open_kingdom();return
 		if event.keycode==KEY_J:open_dungeon_panel();return
 		if event.keycode==KEY_K: toggle_military(); return
 		if event.keycode==KEY_F and direct_mode:
@@ -559,7 +583,7 @@ func _unhandled_input(event: InputEvent) -> void:
 					if not event.shift_pressed:gameplay.selected_ids.clear()
 					for i in residents.actors.size():
 						var p:Vector3=residents.actors[i].position+Vector3.UP
-						if residents.profiles[i].health>0 and not camera.is_position_behind(p) and rect.has_point(camera.unproject_position(p)) and i not in gameplay.selected_ids:gameplay.selected_ids.append(i)
+						if not residents.away.has(i) and residents.profiles[i].health>0 and not camera.is_position_behind(p) and rect.has_point(camera.unproject_position(p)) and i not in gameplay.selected_ids:gameplay.selected_ids.append(i)
 					feedback("%d residents selected."%gameplay.selected_ids.size(),true)
 				else:world_click(event)
 			return
@@ -597,9 +621,9 @@ func _process(delta: float) -> void:
 	if Input.is_physical_key_pressed(KEY_S): dir.z+=1
 	if Input.is_physical_key_pressed(KEY_A): dir.x-=1
 	if Input.is_physical_key_pressed(KEY_D): dir.x+=1
-	if not typing and Input.is_physical_key_pressed(KEY_Q): yaw+=delta
-	if not typing and Input.is_physical_key_pressed(KEY_E): yaw-=delta
-	if typing: dir=Vector3.ZERO
+	if not kingdom_panel.visible and not typing and Input.is_physical_key_pressed(KEY_Q): yaw+=delta
+	if not kingdom_panel.visible and not typing and Input.is_physical_key_pressed(KEY_E): yaw-=delta
+	if typing or kingdom_panel.visible: dir=Vector3.ZERO
 	if not direct_mode: focus+=dir.normalized().rotated(Vector3.UP,0.0 if (editor_active and top_view) or strategy_top else yaw)*delta*distance*0.6
 	if running and is_instance_valid(residents):
 		var move:=dir.rotated(Vector3.UP,yaw) if direct_mode else Vector3.ZERO
@@ -616,6 +640,7 @@ func _process(delta: float) -> void:
 		economy.advance(delta*speed)
 		if is_instance_valid(gameplay):gameplay.tick(delta*speed)
 		military.tick(delta*speed)
+		if kingdom!=null:kingdom.tick(delta*speed)
 		if direct_mode and residents.profiles[residents.controlled].health<=0:end_direct()
 	military_alert.text=military.message if military.enemies.size()>0 else ("Next raid: %.0f s"%military.next_raid if military.auto_raids else "Automatic raids disabled")
 	if military_panel.visible:
@@ -632,6 +657,7 @@ func _process(delta: float) -> void:
 				ring=residents.mesh(a,mesh,Vector3(0,.05,0),residents.material("#a7df76"));ring.name="Selection"
 			elif i not in gameplay.selected_ids and ring!=null:ring.queue_free()
 	if gameplay_panel.visible and site_idx>=0:refresh_site()
+	if kingdom_panel.visible:refresh_kingdom()
 	clock_label.text=clock_text()
 
 func smoke_test() -> void:
@@ -919,6 +945,7 @@ func install_custom_map(data: Dictionary) -> void:
 	reset_military()
 	reset_gameplay(str(data.seed).to_int(),true)
 	reset_dungeons(str(data.seed).to_int())
+	reset_kingdom(str(data.seed).to_int())
 	custom_map=data.duplicate(true)
 	current_seed=str(data.seed).to_int()
 
@@ -1091,7 +1118,9 @@ func make_residents()->void:
 func refresh_resident_picker()->void:
 	var previous:=maxi(0,resident_picker.selected)
 	resident_picker.clear()
-	for p in residents.profiles:resident_picker.add_item(p.name+" • "+p.role+(" (fallen)" if p.health<=0 else ""))
+	for i in residents.profiles.size():
+		var p:Dictionary=residents.profiles[i]
+		resident_picker.add_item(p.name+" • "+p.role+(" (fallen)" if p.health<=0 else " (away)" if residents.away.has(i) else ""))
 	resident_picker.select(mini(previous,residents.profiles.size()-1))
 	show_resident()
 
@@ -1115,7 +1144,7 @@ func apply_resident()->void:
 	var i:=resident_picker.selected
 	if i<0:return
 	var p:Dictionary=residents.profiles[i]
-	if p.health<=0:return
+	if p.health<=0 or residents.away.has(i):return
 	if not resident_name.text.strip_edges().is_empty():p.name=resident_name.text.strip_edges()
 	var chosen_role:String=Residents.ROLES[role_picker.selected]
 	if is_instance_valid(gameplay) and (gameplay.jobs.get(i,{}).get("kind")=="train" or (chosen_role in Gameplay.MILITARY and chosen_role!=p.role)):
@@ -1142,6 +1171,7 @@ func toggle_residents()->void:
 func start_direct()->void:
 	if not running or direct_mode:return
 	var i:=maxi(0,resident_picker.selected)
+	if residents.away.has(i):feedback("This resident is on expedition.",false);return
 	if residents.profiles[i].health<=0:feedback("This resident has fallen.",false);return
 	military_panel.hide();rally_pending=false
 	direct_camera={"focus":focus,"yaw":yaw,"distance":distance}
@@ -1606,7 +1636,7 @@ func world_click(e:InputEventMouseButton)->void:
 	# Select a nearby resident using projected screen positions.
 	var person:=-1;var pixels:=24.0
 	for i in residents.actors.size():
-		if residents.profiles[i].health<=0:continue
+		if residents.profiles[i].health<=0 or residents.away.has(i):continue
 		var a:Node3D=residents.actors[i]
 		if camera.is_position_behind(a.position+Vector3.UP):continue
 		var d:=camera.unproject_position(a.position+Vector3.UP).distance_to(e.position)
@@ -1631,7 +1661,7 @@ func world_click(e:InputEventMouseButton)->void:
 		if person not in gameplay.selected_ids:gameplay.selected_ids.append(person)
 		if e.double_click:
 			for i in residents.profiles.size():
-				if residents.profiles[i].health>0 and residents.profiles[i].role==residents.profiles[person].role and i not in gameplay.selected_ids:gameplay.selected_ids.append(i)
+				if not residents.away.has(i) and residents.profiles[i].health>0 and residents.profiles[i].role==residents.profiles[person].role and i not in gameplay.selected_ids:gameplay.selected_ids.append(i)
 		feedback("Selected: "+residents.profiles[person].name+" • Shift-click adds units; right-click a work site.",true)
 		resident_picker.select(person);show_resident()
 		return
@@ -1807,6 +1837,7 @@ func make_dungeons()->void:
 	dungeon_hud.hide()
 
 func open_dungeon_panel()->void:
+	kingdom_panel.hide()
 	if not is_instance_valid(dungeons) or not running:return
 	if direct_mode:end_direct()
 	gameplay_panel.hide();military_panel.hide();resident_panel.hide();economy_panel.hide();construction_panel.hide();building=false;template_mode=false
@@ -1814,7 +1845,7 @@ func open_dungeon_panel()->void:
 	dungeon_party.clear()
 	for i in residents.profiles.size():
 		var p:Dictionary=residents.profiles[i]
-		if p.health<=0 or gameplay.jobs.get(i,{}).get("kind")=="train":continue
+		if residents.away.has(i) or p.health<=0 or gameplay.jobs.get(i,{}).get("kind")=="train":continue
 		dungeon_party.add_item("%s • %s • %.0f HP"%[p.name,p.role,p.health]);dungeon_party.set_item_metadata(dungeon_party.item_count-1,i)
 		if i in gameplay.selected_ids and dungeon_party.get_selected_items().size()<4:dungeon_party.select(dungeon_party.item_count-1,false)
 	if dungeon_party.get_selected_items().is_empty() and dungeon_party.item_count>0:dungeon_party.select(0)
@@ -1940,3 +1971,149 @@ func dungeon_test()->void:
 	dungeons.finish(false)
 	for suffix in ["",".bak",".tmp"]:DirAccess.remove_absolute(save_path+suffix)
 	print("DUNGEON_PASS");get_tree().quit()
+
+func reset_kingdom(seed_value:int)->void:
+	kingdom=null
+	if not is_instance_valid(gameplay):return
+	kingdom=Kingdom.new();kingdom.setup(seed_value,residents,economy,gameplay,military)
+	kingdom_target=1
+
+func make_kingdom()->void:
+	kingdom_panel=panel_at(20,140,1220,540)
+	var row:=HBoxContainer.new();kingdom_panel.add_child(row)
+	var left:=VBoxContainer.new();row.add_child(left)
+	label(left,"KINGDOM MAP • select a territory",20)
+	kingdom_map=Control.new();kingdom_map.custom_minimum_size=Vector2(650,460);left.add_child(kingdom_map)
+	kingdom_map.draw.connect(draw_kingdom)
+	var right:=VBoxContainer.new();right.custom_minimum_size.x=490;row.add_child(right)
+	var header:=HBoxContainer.new();right.add_child(header)
+	label(header,"Territory management",20)
+	button(header,"Close (L)",func():kingdom_panel.hide())
+	kingdom_info=label(right,"",15);kingdom_info.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	kingdom_info.custom_minimum_size=Vector2(460,125)
+	var actions:=HBoxContainer.new();right.add_child(actions)
+	button(actions,"Alliance • 20 gold",func():kingdom_action("Alliance"))
+	button(actions,"Build outpost",func():kingdom_action("Outpost"))
+	var trade_row:=HBoxContainer.new();right.add_child(trade_row)
+	kingdom_goods=choice(trade_row,Kingdom.GOODS)
+	button(trade_row,"Buy 20",func():kingdom_action("Buy"))
+	button(trade_row,"Sell 20",func():kingdom_action("Sell"))
+	label(right,"Expedition army • select soldiers (5 food each)",15)
+	kingdom_army=ItemList.new();kingdom_army.select_mode=ItemList.SELECT_MULTI;kingdom_army.custom_minimum_size.y=95;right.add_child(kingdom_army)
+	button(right,"Send army to rival",func():kingdom_action("Attack"))
+	kingdom_panel.hide()
+
+func draw_kingdom()->void:
+	if kingdom==null:return
+	var size_v:=kingdom_map.size
+	kingdom_map.draw_rect(Rect2(Vector2.ZERO,size_v),Color("#27392e"))
+	for a in kingdom.regions.size():
+		for b in range(a+1,kingdom.regions.size()):
+			if kingdom.adjacent(a,b):kingdom_map.draw_line(kingdom.regions[a].pos*size_v,kingdom.regions[b].pos*size_v,Color("#8d9273"),2)
+	for m in kingdom.missions:
+		var t:=clampf(float(m.time)/(45.0 if m.kind=="Outpost" else 35.0 if m.kind in ["Attack","Return"] else 30.0),0,1)
+		var a:Vector2=kingdom.regions[0].pos*size_v
+		var b:Vector2=kingdom.regions[m.target].pos*size_v
+		kingdom_map.draw_circle(a.lerp(b,t if m.kind in ["Return","Supply","Buy","Sell"] else 1-t),5,Color("#ffd267"))
+
+func open_kingdom()->void:
+	if not running or kingdom==null:return
+	if direct_mode:end_direct()
+	dungeon_panel.hide();gameplay_panel.hide();military_panel.hide();resident_panel.hide();economy_panel.hide();construction_panel.hide()
+	building=false;template_mode=false;dragging_units=false;selection_box.hide();rally_pending=false
+	kingdom_panel.show()
+	for b in kingdom_buttons:kingdom_map.remove_child(b);b.queue_free()
+	kingdom_buttons.clear()
+	for i in kingdom.regions.size():
+		var b:=button(kingdom_map,"",func():kingdom_target=i;refresh_kingdom())
+		b.custom_minimum_size=Vector2(105,32);b.size=Vector2(105,32)
+		kingdom_buttons.append(b)
+	refresh_kingdom_army()
+	refresh_kingdom()
+
+func refresh_kingdom_army()->void:
+	kingdom_army.clear()
+	for id in military.soldiers():
+		var p:Dictionary=residents.profiles[id]
+		kingdom_army.add_item("%s • %s • %.0f HP"%[p.name,p.role,p.health])
+		kingdom_army.set_item_metadata(kingdom_army.item_count-1,id)
+
+func refresh_kingdom()->void:
+	if kingdom==null or kingdom_buttons.size()!=kingdom.regions.size():return
+	var existing:Array=[]
+	for i in kingdom_army.item_count:existing.append(kingdom_army.get_item_metadata(i))
+	if existing!=military.soldiers():refresh_kingdom_army()
+	for i in kingdom.regions.size():
+		var r:Dictionary=kingdom.regions[i];var b:Button=kingdom_buttons[i]
+		b.text=r.name
+		b.position=r.pos*kingdom_map.size-b.size/2
+		b.modulate=Color("#a6e6a3") if r.owner=="Home" else Color("#e7bc86") if r.owner=="Neutral" else Color("#efa0a0")
+		if r.relation=="Allied":b.modulate=Color("#a4d9ed")
+		b.disabled=i==kingdom_target
+	var r:Dictionary=kingdom.regions[kingdom_target]
+	var report:String="%s • %s • %s\nDefense %d • Regional supply: %s\nOwned: %d/%d • Active missions: %d\n"%[r.name,r.owner,r.relation,r.defense,r.good,kingdom.regions.filter(func(x):return x.owner=="Home").size(),kingdom.regions.size(),kingdom.missions.size()]
+	for m in kingdom.missions:
+		if m.target==kingdom_target:report+="%s: %.0fs • %d units/cargo\n"%[m.kind,m.time,m.ids.size()+m.amount]
+	var good:String=kingdom_goods.get_item_text(kingdom_goods.selected)
+	kingdom_info.text=report+"Buy %d / sell %d gold • Outpost: 40 wood, 30 stone, 20 gold\n"%[Kingdom.PRICE[good],Kingdom.PRICE[good]-3]+kingdom.notice
+	kingdom_map.queue_redraw()
+
+func kingdom_action(action:String)->void:
+	var err:=""
+	match action:
+		"Alliance":err=kingdom.negotiate(kingdom_target)
+		"Outpost":err=kingdom.establish(kingdom_target)
+		"Buy","Sell":err=kingdom.trade(kingdom_target,kingdom_goods.get_item_text(kingdom_goods.selected),action=="Buy")
+		"Attack":
+			var ids:Array=[]
+			for i in kingdom_army.get_selected_items():ids.append(kingdom_army.get_item_metadata(i))
+			err=kingdom.invade(kingdom_target,ids)
+	if not err.is_empty():kingdom.notice=err
+	refresh_kingdom_army();refresh_kingdom()
+
+func kingdom_test()->void:
+	new_world(42);resume()
+	economy.set_amount("gold",100);economy.set_amount("food",180);economy.set_amount("wood",100);economy.set_amount("stone",100)
+	open_kingdom()
+	assert(kingdom_buttons.size()==kingdom.regions.size())
+	assert(kingdom.establish(1)=="")
+	assert(economy.amount("wood")==60)
+	kingdom.tick(45)
+	assert(kingdom.regions[1].owner=="Home")
+	assert(kingdom.negotiate(2)=="")
+	assert(kingdom.trade(2,"wood",true)=="")
+	kingdom.tick(30)
+	assert(economy.amount("wood")==80)
+	kingdom.regions[3].defense=18
+	assert(kingdom.invade(3,[1,2])=="")
+	assert(residents.away.has(1) and 1 not in military.soldiers())
+	assert(Kingdom.valid(kingdom.snapshot()))
+	save_path="user://kingdom-test.cfg";save_game();load_game()
+	assert(residents.away.has(1) and kingdom.missions.size()>0)
+	kingdom.tick(35)
+	assert(kingdom.regions[3].owner=="Home")
+	kingdom.tick(35)
+	assert(not residents.away.has(1) and 1 in military.soldiers())
+	# Allied rivals cannot be invaded; peaceful difficulty blocks campaigns.
+	assert(kingdom.invade(2,[1])!="")
+	gameplay.set_difficulty(0)
+	assert(kingdom.invade(5,[1])!="")
+	gameplay.set_difficulty(1)
+	kingdom.regions[5].defense=100
+	var hp:float=residents.profiles[1].health
+	assert(kingdom.invade(5,[1])=="")
+	kingdom.tick(35)
+	assert(kingdom.regions[5].owner=="Rival" and residents.profiles[1].health<hp)
+	kingdom.tick(35)
+	assert(not residents.away.has(1))
+	# Owned territory dispatches renewable cargo; full storage waits without losing it.
+	var good:String=kingdom.regions[1].good
+	economy.set_amount(good,gameplay.capacity_for(good))
+	kingdom.regions[1].timer=0
+	kingdom.tick(30)
+	assert(kingdom.missions.any(func(m):return m.kind=="Supply" and m.target==1))
+	economy.set_amount(good,0)
+	kingdom.tick(1)
+	assert(economy.amount(good)>=15)
+	print("KINGDOM_PASS")
+	get_tree().quit()

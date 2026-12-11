@@ -214,7 +214,7 @@ func assign_count(idx:int,count:int,role:String)->int:
 	for i in residents.profiles.size():
 		if current.size()>=count:break
 		var p:Dictionary=residents.profiles[i]
-		if p.health<=0 or not role_matches(p,role) or jobs.has(i):continue
+		if residents.away.has(i) or p.health<=0 or not role_matches(p,role) or jobs.has(i):continue
 		jobs[i]={"site":idx,"kind":"work","stage":"travel","timer":0.0,"cargo":0,"resource":"","dest":-1}
 		residents.profiles[i].job="Work";paths.erase(i);current.append(i)
 	return current.size()
@@ -222,7 +222,7 @@ func assign_count(idx:int,count:int,role:String)->int:
 func assign_one(i:int,idx:int)->bool:
 	if i<0 or i>=residents.profiles.size() or idx<0 or idx>=sites.size():return false
 	var p:Dictionary=residents.profiles[i]
-	if p.health<=0 or jobs.get(i,{}).get("cargo",0)>0 or jobs.get(i,{}).get("kind")=="train":return false
+	if residents.away.has(i) or p.health<=0 or jobs.get(i,{}).get("cargo",0)>0 or jobs.get(i,{}).get("kind")=="train":return false
 	var s:Dictionary=sites[idx]
 	if s.complete and s.kind in ["Mining camp","Lumber camp"]:return false
 	var role:=required_role(s)
@@ -330,7 +330,7 @@ func queue_training(idx:int,role:String,count:int)->String:
 	var candidates:Array=[]
 	for i in residents.profiles.size():
 		var p:Dictionary=residents.profiles[i]
-		if p.health>0 and p.role!="Ruler" and p.role not in MILITARY and not jobs.has(i):candidates.append(i)
+		if not residents.away.has(i) and p.health>0 and p.role!="Ruler" and p.role not in MILITARY and not jobs.has(i):candidates.append(i)
 	if candidates.size()<count:return "Need %d unassigned civilians. Release them from work first."%count
 	for k in military.COSTS[role]:
 		if economy.amount(k)<military.COSTS[role][k]*count:return "Not enough "+k+"."

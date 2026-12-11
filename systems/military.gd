@@ -30,7 +30,7 @@ func setup(w:Node3D,r:Node3D,e:RefCounted)->void:
 func soldiers()->Array:
 	var result:Array=[]
 	for i in residents.profiles.size():
-		if residents.profiles[i].health>0 and residents.profiles[i].role in ROLES:result.append(i)
+		if not residents.away.has(i) and residents.profiles[i].health>0 and residents.profiles[i].role in ROLES:result.append(i)
 	return result
 
 func claim_starter()->String:
@@ -130,7 +130,7 @@ func nearest_resident(pos:Vector2)->int:
 	var best:=-1
 	var dist:=INF
 	for i in residents.profiles.size():
-		if residents.profiles[i].health<=0:continue
+		if residents.profiles[i].health<=0 or residents.away.has(i):continue
 		var d:=pos.distance_to(position2(residents.actors[i]))
 		if d<dist:best=i;dist=d
 	return best

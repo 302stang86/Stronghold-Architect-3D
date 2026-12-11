@@ -9,6 +9,7 @@ var profiles:Array=[]
 var actors:Array[Node3D]=[]
 var ground:Node3D
 var controlled:=-1
+var away:Dictionary={}
 var physical_jobs:Dictionary={}
 var elapsed:=0.0
 var targets:Array[Vector2]=[]
@@ -133,7 +134,7 @@ func restore(d:Dictionary)->void:
 	rebuild()
 
 func move_actor(i:int,dir:Vector2,delta:float)->bool:
-	if dir.length_squared()<.001:return false
+	if away.has(i) or dir.length_squared()<.001:return false
 	var a:=actors[i]
 	var pos:=Vector2(a.position.x,a.position.z)+dir.normalized()*delta
 	var limit:float=128
@@ -163,7 +164,7 @@ func tick(delta:float,direct_dir:Vector2,simulation:bool)->void:
 	for i in actors.size():
 		var p:Dictionary=profiles[i]
 		var walking:=false
-		if p.health<=0:
+		if p.health<=0 or away.has(i):
 			actors[i].hide();continue
 		if i==controlled:
 			walking=move_actor(i,direct_dir,delta*4.5)
@@ -184,7 +185,7 @@ func tick(delta:float,direct_dir:Vector2,simulation:bool)->void:
 func recruit()->bool:
 	var i:=profiles.size()
 	for j in profiles.size():
-		if profiles[j].health<=0:i=j;break
+		if profiles[j].health<=0 and not away.has(j):i=j;break
 	if i>=75:return false
 	var p:Dictionary=profiles[0].duplicate(true)
 	p.erase("weapon_bonus")
