@@ -74,6 +74,9 @@ jobs:
           timeout 90 godot --headless -- --kingdom-test | tee kingdom-test.log
           grep -q KINGDOM_PASS kingdom-test.log
           rm kingdom-test.log
+          timeout 90 godot --headless -- --controls-test | tee controls-test.log
+          grep -q CONTROLS_PASS controls-test.log
+          rm controls-test.log
       - name: Export native Windows executable
         run: |
           mkdir -p build
@@ -82,7 +85,7 @@ jobs:
           file build/StrongholdArchitect3D.exe
       - uses: actions/upload-artifact@v4
         with:
-          name: Phase 9
+          name: Phase 9.1
           path: build/
           if-no-files-found: error
           retention-days: 30

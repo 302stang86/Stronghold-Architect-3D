@@ -1,5 +1,15 @@
 extends Node3D
 
+const Controls = preload("res://systems/controls.gd")
+var controls_config=Controls.new()
+var controls_panel:Control
+var controls_mode:OptionButton
+var controls_action:OptionButton
+var controls_notice:Label
+var capturing_key:=false
+var direct_zoom:=7.0
+var camera_tilt:=0.8
+var mouse_sensitivity:=0.008
 const Kingdom = preload("res://systems/kingdom.gd")
 var kingdom:RefCounted
 var kingdom_panel:Control
@@ -147,6 +157,8 @@ var volume := 0.8
 
 func _ready() -> void:
 	config.load(SETTINGS)
+	controls_config.load_config(config)
+	mouse_sensitivity=clampf(float(config.get_value("controls","mouse_sensitivity",.008)),.002,.02)
 	fullscreen=config.get_value("display","fullscreen",false)
 	high_quality=config.get_value("display","shadows",true)
 	volume=config.get_value("audio","volume",0.8)
@@ -174,6 +186,7 @@ func _ready() -> void:
 	make_menu()
 	make_hud()
 	make_settings()
+	make_controls_settings()
 	make_editor()
 	make_construction()
 	make_residents()
@@ -205,6 +218,8 @@ func _ready() -> void:
 		call_deferred("economy_test")
 	elif "--military-test" in OS.get_cmdline_user_args():
 		call_deferred("military_test")
+	elif "--controls-test" in OS.get_cmdline_user_args():
+		call_deferred("controls_test")
 	elif "--kingdom-test" in OS.get_cmdline_user_args():
 		call_deferred("kingdom_test")
 	elif "--dungeon-test" in OS.get_cmdline_user_args():
@@ -253,7 +268,7 @@ func make_menu() -> void:
 	menu.add_child(v)
 	label(v,"STRONGHOLD",38)
 	label(v,"ARCHITECT 3D",30)
-	label(v,"DUNGEON EXPLORATION  •  v0.80",14)
+	label(v,"CONTROLS UPDATE  •  v0.91",14)
 	label(v,"Establish your medieval settlement.",17)
 	label(v,"World seed",16)
 	seed_input=LineEdit.new()
@@ -281,7 +296,7 @@ func make_hud() -> void:
 	var row:=HBoxContainer.new()
 	row.add_theme_constant_override("separation",16)
 	top.add_child(row)
-	label(row,"STRONGHOLD  /  PHASE 9",17)
+	label(row,"STRONGHOLD  /  PHASE 9.1",17)
 	clock_label=label(row,"Day 1  •  08:00",17)
 	button(row,"Build (B)",toggle_construction)
 	button(row,"People (N)",toggle_residents)
@@ -297,12 +312,12 @@ func make_hud() -> void:
 	bottom.reparent(hud)
 	var v:=VBoxContainer.new()
 	bottom.add_child(v)
-	label(v,"WASD pan   •   Q/E rotate   •   Scroll zoom   •   Esc menu",15)
+	label(v,"WASD pan • Middle-drag rotate • Scroll zoom • Esc cancel/menu",15)
 	var controls:=HBoxContainer.new()
 	v.add_child(controls)
 	button(controls,"Pause / Resume",func(): paused=not paused)
 	for s in [1,2,3]:
-		button(controls,"%dx"%s,func(): speed=s; paused=false)
+		button(controls,"%dx (F%d)"%[s,s],func(): speed=s; paused=false)
 	button(controls,"Save settlement",save_game)
 	button(controls,"Center camera",func(): focus=Vector3.ZERO; distance=72; yaw=0.65; update_camera())
 	hud_status=label(v,"Use Save settlement or F5 to save.",15)
@@ -333,6 +348,7 @@ func make_settings() -> void:
 	slider.value=volume
 	slider.value_changed.connect(func(value): volume=value; apply_settings())
 	v.add_child(slider)
+	button(v,"Customize controls",open_controls_settings)
 	button(v,"Back",func(): settings_panel.hide(); menu.show())
 	settings_panel.hide()
 
@@ -518,7 +534,7 @@ func update_camera() -> void:
 	if direct_mode and is_instance_valid(residents) and residents.controlled>=0:
 		var a:Node3D=residents.actors[residents.controlled]
 		camera.projection=Camera3D.PROJECTION_PERSPECTIVE
-		camera.position=a.position+Vector3(sin(yaw)*7,4,cos(yaw)*7)
+		camera.position=a.position+Vector3(sin(yaw)*direct_zoom,direct_zoom*.57,cos(yaw)*direct_zoom)
 		camera.look_at(a.position+Vector3.UP*1.15)
 		return
 	camera.far=2500 if editor_active else 1000
@@ -529,48 +545,89 @@ func update_camera() -> void:
 		camera.look_at(focus,Vector3.FORWARD)
 		return
 	camera.projection=Camera3D.PROJECTION_PERSPECTIVE
-	camera.position=focus+Vector3(sin(yaw)*distance*0.75,distance*0.80,cos(yaw)*distance*0.75)
+	camera.position=focus+Vector3(sin(yaw)*distance*0.75,distance*camera_tilt,cos(yaw)*distance*0.75)
 	camera.look_at(focus)
 
 func _unhandled_input(event: InputEvent) -> void:
+	if controls_panel.visible:
+		if event is InputEventKey and event.pressed and not event.echo:
+			if event.keycode==KEY_ESCAPE:
+				if capturing_key:capturing_key=false;refresh_control_notice("Cancelled.")
+				else:controls_panel.hide();settings_panel.show()
+				return
+			if capturing_key:
+				var err:String=controls_config.change(controls_mode.get_item_text(controls_mode.selected),controls_action.get_item_text(controls_action.selected),event.physical_keycode if event.physical_keycode!=0 else event.keycode)
+				capturing_key=false
+				if err.is_empty():save_controls()
+				refresh_control_notice(err)
+		return
 	if is_instance_valid(dungeons) and dungeons.active>=0:
 		dungeon_input(event);return
+	if event is InputEventMouseMotion and (Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE) or (direct_mode and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT))):
+		if (running or editor_active) and not kingdom_panel.visible:
+			yaw-=event.relative.x*mouse_sensitivity
+			camera_tilt=clampf(camera_tilt+event.relative.y*mouse_sensitivity,.25,1.6)
+			update_camera()
+		return
 	if kingdom_panel.visible:
-		if event is InputEventKey and event.pressed and event.keycode in [KEY_ESCAPE,KEY_L]:kingdom_panel.hide()
-		elif event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_SPACE:paused=not paused
-		elif event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_F5:save_game()
+		if event is InputEventKey and event.pressed and (event.keycode==KEY_ESCAPE or key_event(event,"Kingdom")):kingdom_panel.hide()
+		elif event is InputEventKey and event.pressed and not event.echo and key_event(event,"Pause"):paused=not paused
+		elif event is InputEventKey and event.pressed and not event.echo and key_event(event,"Save"):save_game()
 		return
 	if editor_active:
 		editor_input(event)
 		return
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_ESCAPE:
 		if settings_panel.visible: settings_panel.hide(); menu.show()
-		elif running: show_menu()
+		elif running:
+			if template_mode or rally_pending or dragging_units:
+				template_mode=false;rally_pending=false;dragging_units=false;selection_box.hide();feedback("Action cancelled.",true)
+			elif direct_mode:end_direct()
+			elif gameplay_panel.visible or military_panel.visible or resident_panel.visible or economy_panel.visible or dungeon_panel.visible or construction_panel.visible:
+				for panel in [gameplay_panel,military_panel,resident_panel,economy_panel,dungeon_panel,construction_panel]:panel.hide()
+				building=false
+			elif is_instance_valid(gameplay) and not gameplay.selected_ids.is_empty():gameplay.selected_ids.clear()
+			else:show_menu()
+			return
 		else: resume()
 	if not running: return
 	if event is InputEventKey and event.pressed and not event.echo:
-		if is_instance_valid(gameplay) and event.keycode>=KEY_1 and event.keycode<=KEY_9:
+		if not direct_mode and is_instance_valid(gameplay) and event.keycode>=KEY_1 and event.keycode<=KEY_9:
 			var group:int=event.keycode-KEY_1+1
 			if event.ctrl_pressed:control_groups[group]=gameplay.selected_ids.duplicate();feedback("Control group %d saved."%group,true)
 			else:gameplay.selected_ids=control_groups.get(group,[]).duplicate();feedback("Selected group %d."%group,true)
 			return
-		if event.keycode==KEY_TAB and not direct_mode:
+		if key_event(event,"Center"):
+			focus=Vector3.ZERO;distance=72;update_camera();return
+		if key_event(event,"Rotate blueprint") and template_mode:
+			template_rotation.select((template_rotation.selected+1)%4);return
+		if key_event(event,"Hold") and is_instance_valid(gameplay):
+			military.order(gameplay.selected_ids,"Hold",Vector2.ZERO);return
+		if key_event(event,"View") and not direct_mode:
 			strategy_top=not strategy_top;update_camera();return
-		if event.keycode==KEY_L:open_kingdom();return
-		if event.keycode==KEY_J:open_dungeon_panel();return
-		if event.keycode==KEY_K: toggle_military(); return
-		if event.keycode==KEY_F and direct_mode:
+		if key_event(event,"Kingdom"):open_kingdom();return
+		if key_event(event,"Dungeons"):open_dungeon_panel();return
+		if key_event(event,"Military"): toggle_military(); return
+		if key_event(event,"Attack") and direct_mode:
 			if not paused:feedback(military.direct_attack(),true)
 			return
-		if event.keycode==KEY_M: toggle_economy(); return
-		if event.keycode==KEY_N: toggle_residents(); return
-		if event.keycode==KEY_C:
+		if key_event(event,"Economy"): toggle_economy(); return
+		if key_event(event,"People"): toggle_residents(); return
+		if key_event(event,"Direct control"):
 			if direct_mode: end_direct()
 			else: start_direct()
 			return
-	if event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_B:
+	if event is InputEventKey and event.pressed and not event.echo and key_event(event,"Build"):
 		toggle_construction()
 		return
+	if direct_mode and event is InputEventMouseButton and event.pressed:
+		if event.button_index==MOUSE_BUTTON_LEFT:
+			if not paused:feedback(military.direct_attack(),true)
+			return
+		if event.button_index in [MOUSE_BUTTON_WHEEL_UP,MOUSE_BUTTON_WHEEL_DOWN]:
+			direct_zoom=clampf(direct_zoom+(1 if event.button_index==MOUSE_BUTTON_WHEEL_DOWN else -1),3,14);update_camera();return
+	if template_mode and event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_RIGHT:
+		template_mode=false;feedback("Placement cancelled.",true);return
 	if is_instance_valid(gameplay) and not direct_mode and not rally_pending:
 		if event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT:
 			if event.pressed:
@@ -605,11 +662,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.button_index==MOUSE_BUTTON_WHEEL_DOWN: distance=clampf(distance+7,18,155)
 		update_camera()
 	if event is InputEventKey and event.pressed and not event.echo:
-		if event.keycode==KEY_F5: save_game()
-		if event.keycode==KEY_SPACE: paused=not paused
-		if event.keycode in [KEY_1,KEY_2,KEY_3]:
-			speed=event.keycode-KEY_1+1
-			paused=false
+		if key_event(event,"Save"): save_game()
+		if key_event(event,"Pause"): paused=not paused
+		for n in range(1,4):
+			if key_event(event,"Speed %d"%n):speed=n;paused=false
 
 func _process(delta: float) -> void:
 	if is_instance_valid(dungeons) and dungeons.active>=0:
@@ -617,12 +673,12 @@ func _process(delta: float) -> void:
 	if not running and not editor_active: return
 	var typing:=get_viewport().gui_get_focus_owner() is LineEdit
 	var dir:=Vector3.ZERO
-	if Input.is_physical_key_pressed(KEY_W): dir.z-=1
-	if Input.is_physical_key_pressed(KEY_S): dir.z+=1
-	if Input.is_physical_key_pressed(KEY_A): dir.x-=1
-	if Input.is_physical_key_pressed(KEY_D): dir.x+=1
-	if not kingdom_panel.visible and not typing and Input.is_physical_key_pressed(KEY_Q): yaw+=delta
-	if not kingdom_panel.visible and not typing and Input.is_physical_key_pressed(KEY_E): yaw-=delta
+	if held("Forward"): dir.z-=1
+	if held("Back"): dir.z+=1
+	if held("Left"): dir.x-=1
+	if held("Right"): dir.x+=1
+	if not kingdom_panel.visible and not typing and held("Rotate left"): yaw+=delta
+	if not kingdom_panel.visible and not typing and held("Rotate right"): yaw-=delta
 	if typing or kingdom_panel.visible: dir=Vector3.ZERO
 	if not direct_mode: focus+=dir.normalized().rotated(Vector3.UP,0.0 if (editor_active and top_view) or strategy_top else yaw)*delta*distance*0.6
 	if running and is_instance_valid(residents):
@@ -860,8 +916,8 @@ func delete_selected() -> void:
 func editor_input(e: InputEvent) -> void:
 	if e is InputEventKey and e.pressed and not e.echo:
 		if e.keycode==KEY_ESCAPE: close_editor()
-		elif e.keycode==KEY_TAB: top_view=not top_view; update_camera()
-		elif e.keycode==KEY_DELETE: delete_selected()
+		elif key_event(e,"View"): top_view=not top_view; update_camera()
+		elif key_event(e,"Delete"): delete_selected()
 		elif e.ctrl_pressed and e.keycode==KEY_Z: undo_map()
 		elif e.ctrl_pressed and e.keycode==KEY_Y: redo_map()
 	if not e is InputEventMouseButton or not e.pressed: return
@@ -1392,6 +1448,7 @@ func refresh_training()->void:
 	training_cost.text="\n".join(costs)
 	training_button.disabled=training_picker.selected<0 or is_instance_valid(gameplay)
 	if is_instance_valid(gameplay):training_cost.text="Train troops by clicking a completed Barracks."
+	for widget in [training_picker,class_picker,training_button,starter_button]:widget.visible=not is_instance_valid(gameplay)
 	starter_button.disabled=military.starter_claimed or is_instance_valid(gameplay)
 	starter_button.text="Starter equipment claimed" if military.starter_claimed else "Claim starter equipment (once)"
 
@@ -1626,7 +1683,9 @@ func world_click(e:InputEventMouseButton)->void:
 				dungeons.discover(i);open_dungeon_panel();dungeon_choice.select(i);refresh_dungeon_panel();return
 	if template_mode and e.button_index==MOUSE_BUTTON_LEFT:
 		var err:String=gameplay.place(template_picker.get_item_text(template_picker.selected),p,template_rotation.selected)
-		if err.is_empty():open_site(gameplay.sites.size()-1);gameplay_notice.text="Blueprint placed. Builders are on their way."
+		if err.is_empty():
+			if not e.shift_pressed:open_site(gameplay.sites.size()-1)
+			gameplay_notice.text="Blueprint placed. Builders are on their way."
 		else:gameplay_notice.text=err
 		return
 	var nearest:=-1;var dist:=6.0
@@ -1658,7 +1717,8 @@ func world_click(e:InputEventMouseButton)->void:
 		return
 	if person>=0 and (nearest<0 or e.shift_pressed):
 		if not e.shift_pressed:gameplay.selected_ids.clear()
-		if person not in gameplay.selected_ids:gameplay.selected_ids.append(person)
+		if e.shift_pressed and person in gameplay.selected_ids:gameplay.selected_ids.erase(person)
+		elif person not in gameplay.selected_ids:gameplay.selected_ids.append(person)
 		if e.double_click:
 			for i in residents.profiles.size():
 				if not residents.away.has(i) and residents.profiles[i].health>0 and residents.profiles[i].role==residents.profiles[person].role and i not in gameplay.selected_ids:gameplay.selected_ids.append(i)
@@ -1875,25 +1935,25 @@ func enter_dungeon()->void:
 	process_dungeon(0)
 
 func dungeon_input(event:InputEvent)->void:
+	if event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_LEFT:
+		if not dungeon_paused:dungeons.attack()
+	if event is InputEventMouseMotion and Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE):
+		dungeon_yaw-=event.relative.x*mouse_sensitivity
 	if event is InputEventKey and event.pressed and not event.echo:
-		match event.keycode:
-			KEY_F:
-				if not dungeon_paused:dungeons.attack()
-			KEY_E:
-				if not dungeon_paused:dungeons.status=dungeons.interact()
-			KEY_TAB:dungeons.switch_leader()
-			KEY_SPACE:dungeon_paused=not dungeon_paused
-			KEY_ESCAPE:dungeon_paused=not dungeon_paused
-			KEY_F5:dungeons.status="Return to settlement before saving."
+		if key_event(event,"Attack") and not dungeon_paused:dungeons.attack()
+		elif key_event(event,"Interact") and not dungeon_paused:dungeons.status=dungeons.interact()
+		elif key_event(event,"View"):dungeons.switch_leader()
+		elif key_event(event,"Pause") or event.keycode==KEY_ESCAPE:dungeon_paused=not dungeon_paused
+		elif event.keycode==KEY_F5:dungeons.status="Return to settlement before saving."
 
 func process_dungeon(delta:float)->void:
 	var dir:=Vector2.ZERO
-	if Input.is_physical_key_pressed(KEY_W):dir.y-=1
-	if Input.is_physical_key_pressed(KEY_S):dir.y+=1
-	if Input.is_physical_key_pressed(KEY_A):dir.x-=1
-	if Input.is_physical_key_pressed(KEY_D):dir.x+=1
-	if Input.is_physical_key_pressed(KEY_Q):dungeon_yaw+=delta
-	if Input.is_physical_key_pressed(KEY_R):dungeon_yaw-=delta
+	if held("Forward"):dir.y-=1
+	if held("Back"):dir.y+=1
+	if held("Left"):dir.x-=1
+	if held("Right"):dir.x+=1
+	if held("Rotate left"):dungeon_yaw+=delta
+	if held("Rotate right"):dungeon_yaw-=delta
 	if not dungeon_paused:dungeons.tick(delta,dir.rotated(-dungeon_yaw))
 	if dungeons.exit_requested:
 		leave_dungeon(dungeons.party.any(func(i):return residents.profiles[i].health>0));return
@@ -2117,3 +2177,71 @@ func kingdom_test()->void:
 	assert(economy.amount(good)>=15)
 	print("KINGDOM_PASS")
 	get_tree().quit()
+
+func input_context()->String:
+	if is_instance_valid(dungeons) and dungeons.active>=0:return "Dungeon"
+	if editor_active:return "Editor"
+	if direct_mode:return "Character"
+	return "Strategy"
+
+func key_event(event:InputEventKey,action:String)->bool:
+	var k:int=controls_config.key(input_context(),action)
+	return k!=0 and (event.physical_keycode if event.physical_keycode!=0 else event.keycode)==k
+
+func held(action:String)->bool:
+	var k:int=controls_config.key(input_context(),action)
+	return k!=0 and Input.is_physical_key_pressed(k)
+
+func make_controls_settings()->void:
+	controls_panel=panel_at(390,125,510,470)
+	var v:=VBoxContainer.new();controls_panel.add_child(v)
+	label(v,"CUSTOMIZE CONTROLS",24)
+	label(v,"Default shortcut labels remain in the HUD.",13)
+	label(v,"Gameplay context",15)
+	controls_mode=choice(v,Controls.DEFAULTS.keys())
+	controls_mode.item_selected.connect(func(_i):refresh_controls_actions())
+	label(v,"Action",15)
+	controls_action=choice(v,[])
+	controls_action.item_selected.connect(func(_i):refresh_control_notice(""))
+	controls_notice=label(v,"",16);controls_notice.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	button(v,"Change selected key",func():capturing_key=true;get_viewport().gui_release_focus();controls_notice.text="Press a new key (Escape cancels).")
+	label(v,"Mouse camera sensitivity",15)
+	var sensitivity:=HSlider.new();sensitivity.min_value=.002;sensitivity.max_value=.02;sensitivity.step=.001;sensitivity.value=mouse_sensitivity;v.add_child(sensitivity)
+	sensitivity.value_changed.connect(func(value):mouse_sensitivity=value;save_controls())
+	button(v,"Restore default controls",func():controls_config.bindings=Controls.DEFAULTS.duplicate(true);mouse_sensitivity=.008;sensitivity.value=.008;save_controls();refresh_controls_actions())
+	button(v,"Back",func():capturing_key=false;controls_panel.hide();settings_panel.show())
+	controls_panel.hide()
+
+func open_controls_settings()->void:
+	settings_panel.hide();controls_panel.show();refresh_controls_actions()
+
+func refresh_controls_actions()->void:
+	controls_action.clear()
+	for a in Controls.DEFAULTS[controls_mode.get_item_text(controls_mode.selected)]:controls_action.add_item(a)
+	controls_action.select(0);refresh_control_notice("")
+
+func refresh_control_notice(err:String)->void:
+	var mode:=controls_mode.get_item_text(controls_mode.selected)
+	var action:=controls_action.get_item_text(controls_action.selected)
+	controls_notice.text="Current: "+OS.get_keycode_string(controls_config.key(mode,action))+"\n"+err
+
+func save_controls()->void:
+	config.set_value("controls","bindings",controls_config.bindings)
+	config.set_value("controls","mouse_sensitivity",mouse_sensitivity)
+	config.save(SETTINGS)
+
+func controls_test()->void:
+	new_world(42);resume()
+	assert(controls_config.change("Strategy","Build",KEY_W)!="")
+	assert(controls_config.change("Strategy","Build",KEY_1)!="")
+	assert(controls_config.change("Strategy","Build",KEY_V).is_empty())
+	var e:=InputEventKey.new();e.physical_keycode=KEY_V;e.pressed=true
+	assert(key_event(e,"Build"))
+	var isolated:=ConfigFile.new();isolated.set_value("controls","bindings",controls_config.bindings)
+	var restored=Controls.new();restored.load_config(isolated);assert(restored.key("Strategy","Build")==KEY_V)
+	e.physical_keycode=KEY_F2;_unhandled_input(e);assert(speed==2)
+	e.physical_keycode=KEY_V;_unhandled_input(e);assert(gameplay_panel.visible)
+	template_mode=true;e.physical_keycode=KEY_R;_unhandled_input(e);assert(template_rotation.selected==1)
+	e.keycode=KEY_ESCAPE;e.physical_keycode=KEY_ESCAPE;_unhandled_input(e);assert(not template_mode and running)
+	controls_config.bindings=Controls.DEFAULTS.duplicate(true)
+	print("CONTROLS_PASS");get_tree().quit()
