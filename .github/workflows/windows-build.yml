@@ -53,6 +53,9 @@ jobs:
           timeout 90 godot --headless --script tests/water_test.gd | tee water-test.log
           grep -q WATER_BIOMES_PASS water-test.log
           rm water-test.log
+          timeout 90 godot --headless -- --resident-test | tee resident-test.log
+          grep -q RESIDENTS_PASS resident-test.log
+          rm resident-test.log
       - name: Export native Windows executable
         run: |
           mkdir -p build

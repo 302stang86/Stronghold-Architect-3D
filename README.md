@@ -1,4 +1,4 @@
-# Stronghold Architect 3D — Foundation Alpha v0.20.1
+# Stronghold Architect 3D — Foundation Alpha v0.30
 
 Independent native Godot project. No HTML, browser wrapper, cloud service or login required.
 
@@ -42,3 +42,6 @@ In a settlement press B or Build. Choose part, floor, direction and action. Clic
 
 ### Riverlands and Coastal terrain fix (v0.20.1)
 New maps use continuous carved riverbeds or coastlines with a connected ocean, sand banks, and dry-land vegetation. Saved generation versions 1 and 2 retain original terrain. Regenerate to use the new terrain. Water is visual; swimming, boats and water pathfinding are future work.
+
+### Phase 4 residents (v0.30)
+People (N) opens resident profiles and customization: name, profession, outfit, hair, color, skin, height, body width, personality, and assignment. Apply changes, then use Control selected or C for direct camera and WASD movement; Q/E rotates, C returns to strategy. Residents have prototype idle/walking animations and simple courtyard movement; jobs influence rally locations and rest behavior. Save stores profiles and positions. Models remain procedural blockout geometry. Full pathfinding, animated work, character combat, recruitment and economic production remain future work.

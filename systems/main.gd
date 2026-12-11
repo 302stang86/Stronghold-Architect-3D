@@ -1,11 +1,28 @@
 extends Node3D
 
+const Residents = preload("res://systems/residents.gd")
 const Construction = preload("res://systems/construction.gd")
 const MapEditor = preload("res://systems/medieval_map.gd")
 const Settlement = preload("res://systems/settlement.gd")
 const SETTINGS = "user://settings.cfg"
 const SAVE = "user://settlement.cfg"
 var world: Node3D
+var residents: Node3D
+var resident_panel: Control
+var resident_picker: OptionButton
+var resident_name: LineEdit
+var role_picker: OptionButton
+var outfit_picker: OptionButton
+var hair_picker: OptionButton
+var color_picker: OptionButton
+var skin_picker: OptionButton
+var personality_picker: OptionButton
+var job_picker: OptionButton
+var height_picker: SpinBox
+var width_picker: SpinBox
+var resident_stats: Label
+var direct_mode := false
+var direct_camera := {}
 var construction: Node3D
 var construction_panel: Control
 var construction_status: Label
@@ -92,6 +109,7 @@ func _ready() -> void:
 	make_settings()
 	make_editor()
 	make_construction()
+	make_residents()
 	apply_settings()
 	new_world(42)
 	update_camera()
@@ -106,6 +124,8 @@ func _ready() -> void:
 		call_deferred("map_test")
 	elif "--construction-test" in OS.get_cmdline_user_args():
 		call_deferred("construction_test")
+	elif "--resident-test" in OS.get_cmdline_user_args():
+		call_deferred("resident_test")
 
 func label(parent: Node,text_value: String, size: int=18) -> Label:
 	var l:=Label.new()
@@ -146,7 +166,7 @@ func make_menu() -> void:
 	menu.add_child(v)
 	label(v,"STRONGHOLD",38)
 	label(v,"ARCHITECT 3D",30)
-	label(v,"FOUNDATION ALPHA  •  v0.20.1",14)
+	label(v,"FOUNDATION ALPHA  •  v0.30",14)
 	label(v,"Establish your medieval settlement.",17)
 	label(v,"World seed",16)
 	seed_input=LineEdit.new()
@@ -175,6 +195,7 @@ func make_hud() -> void:
 	label(row,"STRONGHOLD  /  FOUNDATION",17)
 	clock_label=label(row,"Day 1  •  08:00",17)
 	button(row,"Build (B)",toggle_construction)
+	button(row,"People (N)",toggle_residents)
 	button(row,"Menu",show_menu)
 	var bottom:=panel_at(14,550,700,125)
 	bottom.reparent(hud)
@@ -241,6 +262,7 @@ func new_world(value: int) -> void:
 	add_child(world)
 	world.build(value)
 	reset_construction()
+	reset_residents(value)
 	current_seed=value
 	focus=Vector3.ZERO
 	yaw=0.65
@@ -267,7 +289,8 @@ func feedback(message: String, success: bool) -> void:
 
 func save_game() -> void:
 	var snapshot:=ConfigFile.new()
-	snapshot.set_value("settlement","version",4)
+	snapshot.set_value("settlement","version",5)
+	snapshot.set_value("settlement","residents",residents.snapshot())
 	snapshot.set_value("settlement","construction",construction.snapshot())
 	if not custom_map.is_empty(): snapshot.set_value("settlement","map",custom_map)
 	snapshot.set_value("settlement","seed",current_seed)
@@ -304,8 +327,11 @@ func load_game() -> void:
 	new_world(snapshot.get_value("settlement","seed"))
 	if snapshot.has_section_key("settlement","map"):
 		install_custom_map(snapshot.get_value("settlement","map"))
-	if snapshot.get_value("settlement","version")==4:
+	if snapshot.get_value("settlement","version")>=4:
 		construction.restore(snapshot.get_value("settlement","construction"))
+	if snapshot.get_value("settlement","version")==5:
+		residents.restore(snapshot.get_value("settlement","residents"))
+		refresh_resident_picker()
 	day_seconds=float(snapshot.get_value("settlement","day_seconds"))
 	focus=snapshot.get_value("camera","focus")
 	yaw=float(snapshot.get_value("camera","yaw"))
@@ -320,8 +346,9 @@ func load_game() -> void:
 	feedback(("Backup restored" if recovered else "Settlement loaded")+" • Seed %d • Press Space to resume"%current_seed,true)
 
 func read_valid(snapshot: ConfigFile,path: String) -> bool:
-	if snapshot.load(path)!=OK or snapshot.get_value("settlement","version",0) not in [1,2,3,4]: return false
-	if snapshot.get_value("settlement","version")==4 and not Construction.valid(snapshot.get_value("settlement","construction",null)): return false
+	if snapshot.load(path)!=OK or snapshot.get_value("settlement","version",0) not in [1,2,3,4,5]: return false
+	if snapshot.get_value("settlement","version")==5 and not Residents.valid(snapshot.get_value("settlement","residents",null)): return false
+	if snapshot.get_value("settlement","version")>=4 and not Construction.valid(snapshot.get_value("settlement","construction",null)): return false
 	if (snapshot.get_value("settlement","version")==3 or snapshot.has_section_key("settlement","map")) and not MapEditor.valid(snapshot.get_value("settlement","map",null)): return false
 	var saved_seed= snapshot.get_value("settlement","seed",null)
 	var seconds= snapshot.get_value("settlement","day_seconds",null)
@@ -345,6 +372,8 @@ func resume() -> void:
 	hud.show()
 
 func show_menu() -> void:
+	if direct_mode: end_direct()
+	resident_panel.hide()
 	building=false
 	construction_panel.hide()
 	running=false
@@ -354,6 +383,12 @@ func show_menu() -> void:
 	load_button.disabled=not FileAccess.file_exists(save_path) and not FileAccess.file_exists(save_path+".bak")
 
 func update_camera() -> void:
+	if direct_mode and is_instance_valid(residents) and residents.controlled>=0:
+		var a:Node3D=residents.actors[residents.controlled]
+		camera.projection=Camera3D.PROJECTION_PERSPECTIVE
+		camera.position=a.position+Vector3(sin(yaw)*7,4,cos(yaw)*7)
+		camera.look_at(a.position+Vector3.UP*1.15)
+		return
 	camera.far=2500 if editor_active else 1000
 	if editor_active and top_view:
 		camera.projection=Camera3D.PROJECTION_ORTHOGONAL
@@ -374,6 +409,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif running: show_menu()
 		else: resume()
 	if not running: return
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode==KEY_N: toggle_residents(); return
+		if event.keycode==KEY_C:
+			if direct_mode: end_direct()
+			else: start_direct()
+			return
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_B:
 		toggle_construction()
 		return
@@ -393,6 +434,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _process(delta: float) -> void:
 	if not running and not editor_active: return
+	if get_viewport().gui_get_focus_owner() is LineEdit: return
 	var dir:=Vector3.ZERO
 	if Input.is_physical_key_pressed(KEY_W): dir.z-=1
 	if Input.is_physical_key_pressed(KEY_S): dir.z+=1
@@ -400,7 +442,11 @@ func _process(delta: float) -> void:
 	if Input.is_physical_key_pressed(KEY_D): dir.x+=1
 	if Input.is_physical_key_pressed(KEY_Q): yaw+=delta
 	if Input.is_physical_key_pressed(KEY_E): yaw-=delta
-	focus+=dir.normalized().rotated(Vector3.UP,0.0 if editor_active and top_view else yaw)*delta*distance*0.6
+	if not direct_mode: focus+=dir.normalized().rotated(Vector3.UP,0.0 if editor_active and top_view else yaw)*delta*distance*0.6
+	if running and is_instance_valid(residents):
+		var move:=dir.rotated(Vector3.UP,yaw) if direct_mode else Vector3.ZERO
+		residents.tick(delta,Vector2(move.x,move.z),not paused)
+		if resident_panel.visible: refresh_resident_stats()
 	var limit: float = editor_world.map_size/2.0 if editor_active else float(custom_map.get("size",256))/2.0
 	focus.x=clampf(focus.x,-limit,limit)
 	focus.z=clampf(focus.z,-limit,limit)
@@ -689,6 +735,7 @@ func install_custom_map(data: Dictionary) -> void:
 	world.build_map()
 	world.restore(data)
 	reset_construction()
+	reset_residents(str(data.seed).to_int())
 	custom_map=data.duplicate(true)
 	current_seed=str(data.seed).to_int()
 
@@ -769,6 +816,8 @@ func make_construction() -> void:
 
 func toggle_construction() -> void:
 	if not running:return
+	if direct_mode: end_direct()
+	resident_panel.hide()
 	building=not building
 	construction_panel.visible=building
 	refresh_construction("Click terrain to build on a 4 m grid.")
@@ -817,4 +866,123 @@ func construction_test() -> void:
 	assert(construction.rooms.is_empty())
 	for suffix in ["",".bak",".tmp"]:DirAccess.remove_absolute(save_path+suffix)
 	print("CONSTRUCTION_PASS")
+	get_tree().quit()
+
+func reset_residents(seed_value:int)->void:
+	direct_mode=false
+	if is_instance_valid(residents):residents.queue_free()
+	residents=Residents.new()
+	world.add_child(residents)
+	residents.setup(world,seed_value)
+	if is_instance_valid(resident_picker):refresh_resident_picker()
+
+func make_residents()->void:
+	resident_panel=panel_at(940,80,330,630)
+	var scroll:=ScrollContainer.new();scroll.custom_minimum_size=Vector2(280,575);scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	resident_panel.add_child(scroll)
+	var v:=VBoxContainer.new();v.size_flags_horizontal=Control.SIZE_EXPAND_FILL;scroll.add_child(v)
+	label(v,"RESIDENTS / CHARACTER",19)
+	resident_picker=choice(v,[])
+	resident_picker.item_selected.connect(func(_i):show_resident())
+	label(v,"Name",14);resident_name=LineEdit.new();resident_name.max_length=40;v.add_child(resident_name)
+	label(v,"Profession",14);role_picker=choice(v,Residents.ROLES)
+	label(v,"Clothing / armor",14);outfit_picker=choice(v,Residents.OUTFITS)
+	label(v,"Hair / hood",14);hair_picker=choice(v,Residents.HAIR)
+	label(v,"Clothing color",14);color_picker=choice(v,["Blue","Red","Ochre","Green","Purple","Linen"])
+	label(v,"Skin tone",14);skin_picker=choice(v,["Light","Medium","Dark"])
+	height_picker=spin(v,"Height",.8,1.2,.05,1)
+	width_picker=spin(v,"Body width",.8,1.25,.05,1)
+	label(v,"Personality",14);personality_picker=choice(v,Residents.PERSONALITIES)
+	label(v,"Assignment",14);job_picker=choice(v,["Automatic","Hold","Patrol","Rest","Work"])
+	resident_stats=label(v,"",14)
+	button(v,"Apply profile",apply_resident)
+	button(v,"Control selected (C)",start_direct)
+	button(v,"Focus selected",func(): focus=residents.actors[resident_picker.selected].position;distance=25;update_camera())
+	button(v,"Close",toggle_residents)
+	resident_panel.hide()
+
+func refresh_resident_picker()->void:
+	var previous:=maxi(0,resident_picker.selected)
+	resident_picker.clear()
+	for p in residents.profiles:resident_picker.add_item(p.name+" • "+p.role)
+	resident_picker.select(mini(previous,residents.profiles.size()-1))
+	show_resident()
+
+func show_resident()->void:
+	if not is_instance_valid(residents) or resident_picker.selected<0:return
+	var p:Dictionary=residents.profiles[resident_picker.selected]
+	resident_name.text=p.name
+	role_picker.select(Residents.ROLES.find(p.role));outfit_picker.select(Residents.OUTFITS.find(p.outfit));hair_picker.select(Residents.HAIR.find(p.hair));color_picker.select(Residents.COLORS.find(p.color));skin_picker.select(p.skin)
+	height_picker.value=p.height;width_picker.value=p.width
+	personality_picker.select(Residents.PERSONALITIES.find(p.personality))
+	job_picker.select(["Automatic","Hold","Patrol","Rest","Work"].find(p.job))
+	refresh_resident_stats()
+
+func refresh_resident_stats()->void:
+	if resident_picker.selected<0:return
+	var p:Dictionary=residents.profiles[resident_picker.selected]
+	resident_stats.text="Health %.0f • Energy %.0f
+Food %.0f • Morale %.0f"%[p.health,p.energy,p.hunger,p.morale]
+
+func apply_resident()->void:
+	var i:=resident_picker.selected
+	if i<0:return
+	var p:Dictionary=residents.profiles[i]
+	if not resident_name.text.strip_edges().is_empty():p.name=resident_name.text.strip_edges()
+	p.role=Residents.ROLES[role_picker.selected];p.outfit=Residents.OUTFITS[outfit_picker.selected];p.hair=Residents.HAIR[hair_picker.selected];p.color=Residents.COLORS[color_picker.selected];p.skin=skin_picker.selected
+	p.height=height_picker.value;p.width=width_picker.value;p.personality=Residents.PERSONALITIES[personality_picker.selected];p.job=job_picker.get_item_text(job_picker.selected)
+	residents.update_model(i);refresh_resident_picker()
+	feedback("Character profile updated",true)
+
+func toggle_residents()->void:
+	if not running:return
+	if direct_mode:end_direct()
+	building=false;construction_panel.hide()
+	resident_panel.visible=not resident_panel.visible
+	if resident_panel.visible:refresh_resident_picker()
+
+func start_direct()->void:
+	if not running or direct_mode:return
+	var i:=maxi(0,resident_picker.selected)
+	direct_camera={"focus":focus,"yaw":yaw,"distance":distance}
+	residents.controlled=i;direct_mode=true
+	resident_panel.hide();building=false;construction_panel.hide()
+	feedback("Direct control: "+residents.profiles[i].name+" • WASD move, Q/E rotate, C return",true)
+	update_camera()
+
+func end_direct()->void:
+	direct_mode=false
+	if is_instance_valid(residents):residents.controlled=-1
+	focus=direct_camera.get("focus",focus);yaw=direct_camera.get("yaw",yaw);distance=direct_camera.get("distance",distance)
+	update_camera()
+
+func resident_test()->void:
+	new_world(42)
+	resume()
+	toggle_residents()
+	assert(resident_panel.visible and residents.profiles.size()==10)
+	resident_picker.select(1);show_resident()
+	resident_name.text="Test Guard";outfit_picker.select(4);job_picker.select(1);apply_resident()
+	assert(residents.profiles[1].name=="Test Guard" and residents.profiles[1].outfit=="Plate armor")
+	start_direct()
+	assert(direct_mode and residents.controlled==1)
+	paused=true
+	await get_tree().physics_frame
+	var before_pos: Vector3=residents.actors[1].position
+	residents.tick(.2,Vector2(1,0),false)
+	assert(residents.actors[1].position.distance_to(before_pos)>.1)
+	end_direct()
+	assert(not direct_mode and residents.controlled==-1)
+	var data:Dictionary=residents.snapshot()
+	assert(Residents.valid(data))
+	save_path="user://resident_test.cfg";save_game();new_world(123);load_game()
+	assert(residents.profiles.size()==data.profiles.size())
+	for i in residents.profiles.size():
+		for k in data.profiles[i]:
+			var before=data.profiles[i][k]
+			var after=residents.profiles[i][k]
+			if before is float: assert(is_equal_approx(before,float(after)))
+			else: assert(before==after)
+	for suffix in ["",".bak",".tmp"]:DirAccess.remove_absolute(save_path+suffix)
+	print("RESIDENTS_PASS")
 	get_tree().quit()
