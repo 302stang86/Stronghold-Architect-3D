@@ -132,7 +132,7 @@ func make_menu() -> void:
 	menu.add_child(v)
 	label(v,"STRONGHOLD",38)
 	label(v,"ARCHITECT 3D",30)
-	label(v,"FOUNDATION ALPHA  •  v0.10",14)
+	label(v,"FOUNDATION ALPHA  •  v0.10.1",14)
 	label(v,"Establish your medieval settlement.",17)
 	label(v,"World seed",16)
 	seed_input=LineEdit.new()

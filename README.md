@@ -1,4 +1,4 @@
-# Stronghold Architect 3D — Foundation Alpha v0.10
+# Stronghold Architect 3D — Foundation Alpha v0.10.1
 
 Independent native Godot project. No HTML, browser wrapper, cloud service or login required.
 
@@ -33,3 +33,6 @@ Save settlement or F5 shows a visible confirmation. Load restores seed, time, ca
 
 ### Phase 2 map editor (v0.10)
 Open Map editor from main menu. WASD pans, wheel zooms, Tab changes top-down/3D view, Q/E rotates 3D view. Choose seed, size and biome, then Generate. Select Place and a medieval asset, click terrain; Select picks nearby placed objects, right-click moves the selected object; Apply changes rotation/scale. Raise/Lower/Smooth/Flatten use a click brush. Ctrl+Z/Y undo/redo; Delete removes selected prop. Export/import versioned JSON maps or Preview as settlement; save the preview with F5. Custom map saves include terrain and props. The editor uses original procedural blockout assets and visual water pieces; physical water, navigation, NPCs on custom maps and detailed construction are future phases.
+
+### Highlands hotfix (v0.10.1)
+New Highlands generation uses broader, smoother landforms and approximately 75% fewer sampled peaks. Existing map files without a terrain generation marker retain legacy terrain. Other biomes are unchanged.

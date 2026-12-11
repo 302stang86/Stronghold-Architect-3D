@@ -7,18 +7,22 @@ const STEP = 4
 var map_size := 256
 var biome := "Plains"
 var seed_id := 42
+# Legacy maps retain their original terrain. New Highlands use roughly double the feature wavelength.
+var terrain_generation := 2
 var edits := {}
 var objects := []
 var terrain_node: MeshInstance3D
 var props: Node3D
 var generated: Node3D
 
-func configure(value: int, size_value: int, biome_value: String) -> void:
+func configure(value: int, size_value: int, biome_value: String, generation: int = 2) -> void:
 	seed_id=value
 	map_size=size_value
 	biome=biome_value
+	terrain_generation=generation
 	ground_noise.seed=value
-	ground_noise.frequency=0.018
+	ground_noise.frequency=0.0085 if biome=="Highlands" and terrain_generation>=2 else 0.018
+	ground_noise.fractal_octaves=3 if biome=="Highlands" and terrain_generation>=2 else 5
 	rng.seed=value
 
 func build_map() -> void:
@@ -211,11 +215,13 @@ func water(size: Vector3) -> void:
 	n.material_override=m
 
 func snapshot() -> Dictionary:
-	return {"version":1,"seed":str(seed_id),"size":map_size,"biome":biome,"terrain":edits.duplicate(true),"objects":objects.duplicate(true)}
+	return {"version":1,"terrain_generation":terrain_generation,"seed":str(seed_id),"size":map_size,"biome":biome,"terrain":edits.duplicate(true),"objects":objects.duplicate(true)}
 
 static func valid(data: Variant) -> bool:
 	if not data is Dictionary or data.get("version")!=1 or not str(data.get("seed","")).is_valid_int(): return false
 	if not number(data.get("size")) or float(data.size)!=int(data.size) or int(data.size) not in SIZES or data.get("biome") not in BIOMES: return false
+	var gen=data.get("terrain_generation",1)
+	if not number(gen) or gen!=int(gen) or int(gen) not in [1,2]: return false
 	var t=data.get("terrain")
 	var o=data.get("objects")
 	if not t is Dictionary or not o is Array or t.size()>70000 or o.size()>500: return false
@@ -236,7 +242,7 @@ static func number(v: Variant) -> bool:
 	return (v is int or v is float) and is_finite(float(v))
 
 func restore(data: Dictionary) -> void:
-	configure(str(data.seed).to_int(),int(data.size),data.biome)
+	configure(str(data.seed).to_int(),int(data.size),data.biome,int(data.get("terrain_generation",1)))
 	edits=data.terrain.duplicate(true)
 	objects=data.objects.duplicate(true)
 	rebuild()

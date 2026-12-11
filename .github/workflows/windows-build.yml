@@ -44,6 +44,9 @@ jobs:
           timeout 90 godot --headless -- --map-test | tee map-test.log
           grep -q MAP_EDITOR_PASS map-test.log
           rm map-test.log
+          timeout 90 godot --headless --script tests/highlands_test.gd | tee highlands-test.log
+          grep -q HIGHLANDS_PASS highlands-test.log
+          rm highlands-test.log
       - name: Export native Windows executable
         run: |
           mkdir -p build
