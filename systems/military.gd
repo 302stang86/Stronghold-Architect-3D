@@ -17,6 +17,9 @@ var defeated:=0
 var elapsed:=0.0
 var message:="First raid in 60 simulated seconds."
 var auto_raids:=true
+var physical:=false
+var raid_interval:=120.0
+var raid_size:=6
 var starter_claimed:=false
 const STARTER_KIT={"gold":40,"wood":10,"iron":6,"cloth":4}
 
@@ -30,6 +33,7 @@ func soldiers()->Array:
 	return result
 
 func claim_starter()->String:
+	if physical:return "Build a barracks; standard starter equipment is provided."
 	if starter_claimed:return "Starter equipment already claimed."
 	# One-time delivery may temporarily exceed normal production storage.
 	for k in STARTER_KIT:economy.set_amount(k,mini(1000000,economy.amount(k)+STARTER_KIT[k]))
@@ -46,13 +50,18 @@ func training_error(i:int,role:String)->String:
 	return ""
 
 func train(i:int,role:String)->String:
+	if physical:return "Train troops at a completed barracks."
 	var err:=training_error(i,role)
 	if not err.is_empty():return err
 	var p:Dictionary=residents.profiles[i]
 	for k in COSTS[role]:economy.spend(k,COSTS[role][k])
+	finish_training(i,role)
+	return ""
+
+func finish_training(i:int,role:String)->void:
+	var p:Dictionary=residents.profiles[i]
 	p.role=role;p.job="Patrol";p.outfit="Leather armor" if role=="Archer" else "Chainmail"
 	residents.update_model(i);orders.erase(i)
-	return ""
 
 func order(indices:Array,kind:String,point:Vector2)->void:
 	for i in indices:
@@ -90,11 +99,11 @@ func make_enemy(p:Dictionary)->Node3D:
 func spawn_raid()->bool:
 	if not enemies.is_empty():return false
 	raids+=1
-	for i in mini(6,2+raids):
+	for i in mini(raid_size,2+raids):
 		var pos:=spawnpoint(i)
 		var p:Dictionary={"x":pos.x,"z":pos.y,"health":65.0,"cooldown":0.0}
 		enemies.append(p);actors.append(make_enemy(p))
-	next_raid=120.0
+	next_raid=raid_interval
 	message="Raid %d: %d enemies approaching!"%[raids,enemies.size()]
 	return true
 
@@ -218,15 +227,15 @@ static func valid(d:Variant)->bool:
 	if d.version==2 and not d.get("starter_claimed") is bool:return false
 	for k in ["raids","defeated"]:
 		if not d.get(k) is int or d[k]<0:return false
-	if not number(d.get("next_raid"),0,120):return false
+	if not number(d.get("next_raid"),0,600):return false
 	for p in d.enemies:
 		if not p is Dictionary or not number(p.get("x"),-512,512) or not number(p.get("z"),-512,512) or not number(p.get("health"),.001,65) or not number(p.get("cooldown"),0,2):return false
 	for i in d.orders:
-		if not i is int or i<0 or i>=50:return false
+		if not i is int or i<0 or i>=75:return false
 		var o=d.orders[i]
 		if not o is Dictionary or o.get("kind") not in ["Hold","Defend","Rally"] or not o.get("point") is Vector2 or not o.point.is_finite() or o.point.length()>730:return false
 	for i in d.cooldowns:
-		if not i is int or i<0 or i>=50 or not number(d.cooldowns[i],0,2):return false
+		if not i is int or i<0 or i>=75 or not number(d.cooldowns[i],0,2):return false
 	return true
 
 static func number(v:Variant,lo:float,hi:float)->bool:

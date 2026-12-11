@@ -1,0 +1,427 @@
+extends Node3D
+# World sites and work orders. Stable integer site IDs and resident indices are saved.
+const TEMPLATES={"House":[25,10,30,2],"Barracks":[35,25,40,3],"Farmland":[15,0,20,2],"Stockpile":[20,5,20,2],"Granary":[20,10,25,2],"Treasury":[25,20,30,2],"Smelter":[25,20,30,2],"Blacksmith":[25,20,30,2],"Kitchen":[20,10,25,2],"Library":[25,15,30,2],"Mining camp":[15,5,20,2],"Lumber camp":[15,5,20,2],"Wall section":[5,18,20,2],"Watchtower":[10,25,30,2],"Gatehouse":[20,30,40,3],"Keep":[40,60,60,4]}
+const RESOURCES={"wood":[10,5],"stone":[8,8],"ore":[6,10],"gold_ore":[4,12],"silver_ore":[4,12],"copper_ore":[6,10],"clay":[8,8],"food":[8,5],"fish":[8,5]}
+const CROPS={"Wheat":"grain","Vegetables":"food","Barley":"food","Flax":"cloth"}
+const DIFFICULTIES=["Peaceful","Easy","Normal","Hard"]
+const MILITARY=["Guard","Swordsman","Spearman","Archer"]
+var sites:Array=[]
+var visuals:Array[Node3D]=[]
+var jobs:Dictionary={}
+var paths:Dictionary={}
+var retry:Dictionary={}
+var ground:Node3D
+var residents:Node3D
+var economy:RefCounted
+var military:Node3D
+var difficulty:=1
+var message:="Select a building or resource to assign residents."
+var selected_ids:Array=[]
+var move_orders:Dictionary={}
+var rng:=RandomNumberGenerator.new()
+var clock:=0.0
+var next_id:=0
+
+func setup(w:Node3D,r:Node3D,e:RefCounted,m:Node3D,seed_value:int,fresh:bool)->void:
+	ground=w;residents=r;economy=e;military=m;rng.seed=seed_value
+	economy.physical=true;economy.gameplay=self;military.physical=true
+	set_difficulty(1)
+	if fresh:
+		var roles=["Ruler","Guard","Guard","Worker","Worker","Farmer","Farmer","Gatherer","Gatherer","Gatherer"]
+		for i in roles.size():
+			residents.profiles[i].role=roles[i]
+			residents.profiles[i].x=-7.0+float(i)*1.5
+			residents.profiles[i].z=12.0+float(i%2)*2.0
+			residents.update_model(i)
+		economy.stock.food=180;economy.stock.iron=6
+	# Accessible starter storage and farm, no completed barracks.
+	add_site("Stockpile",safe_point(Vector2(-5,16)),true)
+	add_site("Granary",safe_point(Vector2(8,16)),true)
+	add_site("Treasury",safe_point(Vector2(0,7)),true)
+	add_site("Farmland",safe_point(Vector2(0,32)),true)
+	for k in RESOURCES:
+		var copies:int=3 if k in ["wood","stone","ore"] else 1
+		var biome:String=str(ground.get("biome")) if ground.get("biome")!=null else "Plains"
+		if biome=="Highlands" and k in ["stone","ore","silver_ore","copper_ore"]:copies+=2
+		if biome in ["Riverlands","Coastal"] and k in ["clay","fish","food"]:copies+=2
+		if k=="fish" and biome not in ["Riverlands","Coastal"]:continue
+		for j in copies:
+			var angle:=rng.randf_range(0,TAU)
+			var radius:=rng.randf_range(38,60)
+			var pos:=safe_point(Vector2(cos(angle),sin(angle))*radius)
+			if k=="fish":
+				var found:=false
+				for x in range(-100,101,4):
+					if found:break
+					for z in range(-100,101,4):
+						var q:=Vector2(x,z)
+						if not military.dry(q):continue
+						if military.dry(q+Vector2(5,0)) and military.dry(q-Vector2(5,0)) and military.dry(q+Vector2(0,5)) and military.dry(q-Vector2(0,5)):continue
+						var used:=false
+						for s in sites:
+							if q.distance_to(s.pos)<9:used=true;break
+						if not used:pos=q;found=true;break
+				if not found:continue
+			add_site(k,pos,true)
+	if fresh:
+		assign_count(3,2,"Farmer")
+		var wood:=first_site("wood")
+		var stone:=first_site("stone")
+		assign_count(wood,1,"Gatherer");assign_count(stone,1,"Gatherer")
+
+func set_difficulty(i:int)->void:
+	difficulty=clampi(i,0,3);military.auto_raids=difficulty!=0
+	military.raid_interval=[600.0,600.0,360.0,180.0][difficulty]
+	military.next_raid=[600.0,600.0,360.0,180.0][difficulty]
+	military.raid_size=[0,3,4,6][difficulty]
+
+func safe_point(p:Vector2)->Vector2:
+	for n in 100:
+		var q:=p+Vector2(rng.randf_range(-10,10),rng.randf_range(-10,10)) if n>0 else p
+		if absf(q.x)>120 or absf(q.y)>120 or not military.dry(q):continue
+		var occupied:=false
+		for s in sites:
+			if q.distance_to(s.pos)<9:occupied=true;break
+		if not occupied:return q
+	for x in range(-100,101,10):
+		for z in range(-100,101,10):
+			var point:=Vector2(x,z)
+			if not military.dry(point):continue
+			var used:=false
+			for s in sites:
+				if point.distance_to(s.pos)<9:used=true;break
+			if not used:return point
+	return p
+
+func first_site(kind:String)->int:
+	for i in sites.size():
+		if sites[i].kind==kind and sites[i].complete:return i
+	return -1
+
+func add_site(kind:String,p:Vector2,complete:bool)->int:
+	var s={"id":next_id,"kind":kind,"pos":p,"complete":complete,"progress":0.0,"remaining":120,"crop":"Vegetables","queue":[],"rotation":0}
+	next_id+=1;sites.append(s);visuals.append(render_site(s))
+	return sites.size()-1
+
+func render_site(s:Dictionary)->Node3D:
+	var a:=Node3D.new();add_child(a);a.position=Vector3(s.pos.x,ground.height(s.pos.x,s.pos.y),s.pos.y)
+	a.rotation.y=float(s.rotation)*PI/2
+	var mat:Material=residents.material("#997b4b" if s.complete else "#b8b08b")
+	if RESOURCES.has(s.kind):
+		var colors={"wood":"#4c773c","stone":"#9c9b92","ore":"#a34f3d","gold_ore":"#c9a64e","silver_ore":"#c5d0d3","copper_ore":"#4c9a80","clay":"#a66f50","food":"#79983f","fish":"#498ba9"}
+		for i in 3:
+			if s.kind=="wood":
+				residents.box(a,Vector3(i*1.6-1.6,1.0,0),Vector3(.4,2,.4),residents.material("#6f5032"))
+				residents.ball(a,Vector3(i*1.6-1.6,2.5,0),1.15,residents.material(colors[s.kind]))
+			else:residents.ball(a,Vector3(i*1.5-1.5,.65,0),.85,residents.material(colors[s.kind]))
+	elif s.kind=="Farmland":
+		residents.box(a,Vector3(0,.1,0),Vector3(7,.2,7),residents.material("#72583c"))
+		for i in 5:residents.box(a,Vector3(i*1.2-2.4,.35,0),Vector3(.55,.5,6),residents.material("#b8a74c" if s.complete else "#887b62"))
+	elif s.kind in ["Stockpile","Treasury","Granary"]:
+		residents.box(a,Vector3(0,.15,0),Vector3(5,.3,5),mat)
+		for i in 3:residents.box(a,Vector3(i*1.4-1.4,.8,0),Vector3(1.2,1.2,1.2),mat)
+	else:
+		residents.box(a,Vector3(0,.12,0),Vector3(7,.24,6),mat)
+		if s.complete and s.kind=="Wall section":
+			var wall:MeshInstance3D=residents.box(a,Vector3(0,1.8,0),Vector3(7,3.6,1.2),residents.material("#a6a39a"));wall.create_convex_collision()
+		elif s.complete and s.kind=="Gatehouse":
+			for side in [-1,1]:
+				var post:MeshInstance3D=residents.box(a,Vector3(side*2.6,2,0),Vector3(2.0,4,2),residents.material("#a6a39a"));post.create_convex_collision()
+			residents.box(a,Vector3(0,4,0),Vector3(7,1,2),mat)
+		elif s.complete and s.kind=="Watchtower":
+			var tower:MeshInstance3D=residents.box(a,Vector3(0,3,0),Vector3(4,6,4),residents.material("#a6a39a"));tower.create_convex_collision()
+			residents.box(a,Vector3(0,6,0),Vector3(5,.6,5),mat)
+		elif s.complete:
+			var shell:MeshInstance3D=residents.box(a,Vector3(0,1.5,0),Vector3(6,3,5),residents.material("#b2a28a"))
+			shell.create_convex_collision()
+			var roof:Node3D=residents.box(a,Vector3(0,3.2,0),Vector3(7,.6,6),residents.material("#6a4433"))
+			roof.rotation.y=0
+			residents.box(a,Vector3(0,1,2.53),Vector3(1.4,2,.1),residents.material("#533b28"))
+		else:
+			for side in [-1,1]:residents.box(a,Vector3(side*3,.8,0),Vector3(.18,1.6,5),mat)
+	var tag:=Label3D.new();tag.name="Tag";tag.text=site_name(s);tag.position.y=4.1 if not RESOURCES.has(s.kind) else 3.8;tag.font_size=24;tag.billboard=BaseMaterial3D.BILLBOARD_ENABLED;tag.modulate=Color("#f2e5b9");a.add_child(tag)
+	return a
+
+func site_name(s:Dictionary)->String:
+	var names={"ore":"Iron vein","gold_ore":"Gold vein","silver_ore":"Silver vein","copper_ore":"Copper vein","wood":"Timber grove","stone":"Stone quarry","food":"Wild berries","fish":"Fishing spot","clay":"Clay deposit"}
+	return names.get(s.kind,s.kind)+(" • blueprint" if not s.complete else "")
+
+func place(kind:String,p:Vector2,rotation:int=0)->String:
+	if not TEMPLATES.has(kind):return "Unknown template."
+	if sites.size()>=150:return "Site limit reached."
+	if not military.dry(p):return "Choose dry land."
+	for s in sites:
+		if p.distance_to(s.pos)<(6.9 if kind in ["Wall section","Gatehouse"] and s.kind in ["Wall section","Gatehouse"] else 9.0):return "Too close to another site."
+	# Protect existing starter geometry and modular pieces.
+	if not ground.has_method("has_natural_water") and absf(p.x)<25 and absf(p.y)<25:return "Place templates outside the existing keep walls."
+	var cost:Array=TEMPLATES[kind]
+	if economy.amount("wood")<cost[0] or economy.amount("stone")<cost[1]:return "Need %d wood and %d stone."%[cost[0],cost[1]]
+	economy.spend("wood",cost[0]);economy.spend("stone",cost[1])
+	var idx:=add_site(kind,p,false)
+	sites[idx].rotation=posmod(rotation,4);visuals[idx].rotation.y=float(sites[idx].rotation)*PI/2
+	assign_count(idx,cost[3],"Worker")
+	return ""
+
+func role_matches(p:Dictionary,role:String)->bool:
+	if role=="Worker":return p.role in ["Worker","Builder"]
+	if role=="Gatherer":return p.role in ["Gatherer","Miner","Lumberjack"]
+	return p.role==role
+
+func assign_count(idx:int,count:int,role:String)->int:
+	if idx<0 or idx>=sites.size():return 0
+	if sites[idx].complete and sites[idx].kind in ["Mining camp","Lumber camp"]:
+		var best:=-1;var distance:=INF
+		for n in sites.size():
+			var k:String=sites[n].kind
+			var match_kind:bool=k=="wood" if sites[idx].kind=="Lumber camp" else k in ["stone","ore","gold_ore","silver_ore","copper_ore","clay"]
+			if match_kind and sites[idx].pos.distance_to(sites[n].pos)<distance:best=n;distance=sites[idx].pos.distance_to(sites[n].pos)
+		if best<0:return 0
+		idx=best
+
+	var current:Array=[]
+	for i in jobs:
+		if jobs[i].site==idx and jobs[i].kind!="train":current.append(i)
+	for i in current.duplicate():
+		if current.size()<=count:break
+		if jobs[i].get("cargo",0)>0:continue
+		jobs.erase(i);paths.erase(i);current.erase(i)
+	for i in residents.profiles.size():
+		if current.size()>=count:break
+		var p:Dictionary=residents.profiles[i]
+		if p.health<=0 or not role_matches(p,role) or jobs.has(i):continue
+		jobs[i]={"site":idx,"kind":"work","stage":"travel","timer":0.0,"cargo":0,"resource":"","dest":-1}
+		residents.profiles[i].job="Work";paths.erase(i);current.append(i)
+	return current.size()
+
+func assign_one(i:int,idx:int)->bool:
+	if i<0 or i>=residents.profiles.size() or idx<0 or idx>=sites.size():return false
+	var p:Dictionary=residents.profiles[i]
+	if p.health<=0 or jobs.get(i,{}).get("cargo",0)>0 or jobs.get(i,{}).get("kind")=="train":return false
+	var s:Dictionary=sites[idx]
+	if s.complete and s.kind in ["Mining camp","Lumber camp"]:return false
+	var role:=required_role(s)
+	if not role_matches(p,role):return false
+	var count:=0
+	for j in jobs.values():
+		if j.site==idx:count+=1
+	if count>=(TEMPLATES[s.kind][3] if not s.complete else 6) and jobs.get(i,{}).get("site",-1)!=idx:return false
+	jobs[i]={"site":idx,"kind":"work","stage":"travel","timer":0.0,"cargo":0,"resource":"","dest":-1};move_orders.erase(i);residents.profiles[i].job="Work";paths.erase(i)
+	return true
+
+func required_role(s:Dictionary)->String:
+	if not s.complete:return "Worker"
+	if RESOURCES.has(s.kind) or s.kind in ["Mining camp","Lumber camp"]:return "Gatherer"
+	match s.kind:
+		"Farmland":return "Farmer"
+		"Smelter","Blacksmith":return "Blacksmith"
+		"Kitchen":return "Cook"
+		"Library":return "Scholar"
+		_:return ""
+
+func storage_for(k:String,from:Vector2=Vector2.ZERO)->int:
+	var kind: String="Granary" if k in ["food","grain","fish"] else "Treasury" if k in ["gold","gold_ore","silver","silver_ore"] else "Stockpile"
+	var nearest:=-1
+	var dist:=INF
+	for i in sites.size():
+		var s:Dictionary=sites[i]
+		if s.kind==kind and s.complete and from.distance_to(s.pos)<dist:
+			nearest=i;dist=from.distance_to(s.pos)
+	return nearest
+
+func capacity_for(k:String)->int:
+	var kind: String="Granary" if k in ["food","grain","fish"] else "Treasury" if k in ["gold","gold_ore","silver","silver_ore"] else "Stockpile"
+	var cap:=0
+	for s in sites:
+		if s.kind==kind and s.complete:cap+=250
+	return cap
+
+func housing()->int:
+	var cap:=12
+	for p in economy.construction.pieces:
+		if p.kind=="Bed" and economy.construction.rooms.get(economy.construction.cell_key(p.x,p.z,p.level)) in ["Bedroom","Barracks"]:cap+=2
+	for s in sites:
+		if s.complete and s.kind=="House":cap+=6
+	return mini(75,cap)
+
+func route(i:int,start:Vector2,dest:Vector2)->Array:
+	var grid:=AStarGrid2D.new()
+	var st:=Vector2i(roundi(start.x/2),roundi(start.y/2))
+	var en:=Vector2i(roundi(dest.x/2),roundi(dest.y/2))
+	var lo:=Vector2i(mini(st.x,en.x)-14,mini(st.y,en.y)-14)
+	var hi:=Vector2i(maxi(st.x,en.x)+14,maxi(st.y,en.y)+14)
+	grid.region=Rect2i(lo,hi-lo+Vector2i.ONE);grid.cell_size=Vector2(2,2)
+	grid.diagonal_mode=AStarGrid2D.DIAGONAL_MODE_ONLY_IF_NO_OBSTACLES
+	grid.update()
+	var space:=get_world_3d().direct_space_state
+	var bound:float=float(ground.get("map_size"))/2-2 if ground.get("map_size")!=null else 126
+	var query:=PhysicsPointQueryParameters3D.new()
+	for x in range(lo.x,hi.x+1):
+		for z in range(lo.y,hi.y+1):
+			var at:=Vector2(x*2,z*2)
+			var blocked:bool=absf(at.x)>bound or absf(at.y)>bound or not military.dry(at)
+			if not blocked:
+				query.position=Vector3(at.x,ground.height(at.x,at.y)+.8,at.y)
+				blocked=not space.intersect_point(query,1).is_empty()
+			if blocked:grid.set_point_solid(Vector2i(x,z))
+	grid.set_point_solid(st,false);grid.set_point_solid(en,false)
+	var points:Array=Array(grid.get_point_path(st,en))
+	if not points.is_empty():points.pop_front()
+	return points
+
+func approach(i:int,dest:Vector2,dt:float)->bool:
+	var actor:Node3D=residents.actors[i]
+	var pos:=Vector2(actor.position.x,actor.position.z)
+	if pos.distance_to(dest)<1.5:paths.erase(i);return true
+	var step:=minf(dt*3.6,pos.distance_to(dest))
+	var cached:Dictionary=paths.get(i,{})
+	if cached.get("dest",Vector2.INF)!=dest:
+		cached={"dest":dest,"points":route(i,pos,dest)};paths[i]=cached
+	var points:Array=cached.points
+	while not points.is_empty() and pos.distance_to(points[0])<.7:points.pop_front()
+	var waypoint:Vector2=points[0] if not points.is_empty() else dest
+	var dir:=pos.direction_to(waypoint)
+	step=minf(step,pos.distance_to(waypoint))
+	if step<.01:return false
+	for a in [0.0,.55,-.55,1.1,-1.1,1.57,-1.57]:
+		if residents.move_actor(i,dir.rotated(a),step):
+			residents.animate(i,true)
+			if a==0.0:retry.erase(i)
+			else:retry[i]=float(retry.get(i,0.0))+dt
+			if float(retry.get(i,0.0))>3:paths.erase(i);retry.erase(i)
+			return false
+	retry[i]=float(retry.get(i,0.0))+dt
+	if retry[i]>2:paths.erase(i);retry.erase(i)
+	return false
+
+func queue_training(idx:int,role:String,count:int)->String:
+	if idx<0 or idx>=sites.size() or sites[idx].kind!="Barracks" or not sites[idx].complete:return "Build a completed barracks first."
+	if role not in military.CLASSES or count<1 or count>10:return "Choose a troop type and quantity."
+	var candidates:Array=[]
+	for i in residents.profiles.size():
+		var p:Dictionary=residents.profiles[i]
+		if p.health>0 and p.role!="Ruler" and p.role not in MILITARY and not jobs.has(i):candidates.append(i)
+	if candidates.size()<count:return "Need %d unassigned civilians. Release them from work first."%count
+	for k in military.COSTS[role]:
+		if economy.amount(k)<military.COSTS[role][k]*count:return "Not enough "+k+"."
+	for k in military.COSTS[role]:economy.spend(k,military.COSTS[role][k]*count)
+	for j in count:
+		var i:int=candidates[j]
+		jobs[i]={"site":idx,"kind":"train","stage":"travel","timer":0.0,"cargo":0,"resource":role,"dest":-1}
+		residents.profiles[i].job="Work";sites[idx].queue.append(i)
+	return ""
+
+func work_point(s:Dictionary)->Vector2:
+	if s.complete and s.kind not in ["Farmland","Stockpile","Granary","Treasury"] and not RESOURCES.has(s.kind):return s.pos+Vector2(0,4).rotated(-float(s.rotation)*PI/2)
+	return s.pos
+
+func tick(dt:float)->void:
+	clock+=dt
+	for i in move_orders.keys():
+		if i>=residents.profiles.size() or residents.profiles[i].health<=0 or jobs.has(i):move_orders.erase(i);continue
+		if i!=residents.controlled and approach(i,move_orders[i],dt):move_orders.erase(i)
+
+	for i in residents.actors.size():
+		var a:Node3D=residents.actors[i]
+		var marker:=a.get_node_or_null("Cargo")
+		var carried:int=jobs.get(i,{}).get("cargo",0)
+		if carried>0 and marker==null:
+			marker=residents.box(a,Vector3(0,1.1,.42),Vector3(.55,.5,.35),residents.material("#b39662"));marker.name="Cargo"
+		elif carried<=0 and marker!=null:marker.queue_free()
+
+	for s in sites:
+		if RESOURCES.has(s.kind):
+			s.progress+=dt
+			if s.progress>=15:s.remaining=mini(120,s.remaining+8);s.progress=0.0
+	for i in jobs.keys():
+		if not jobs.has(i):continue
+		if i>=residents.profiles.size() or residents.profiles[i].health<=0:
+			if i<residents.profiles.size() and jobs[i].kind=="train":sites[jobs[i].site].queue.erase(i)
+			jobs.erase(i);continue
+		if i==residents.controlled or residents.profiles[i].job=="Rest" or residents.profiles[i].job=="Hold":continue
+		var j:Dictionary=jobs[i]
+		var s:Dictionary=sites[j.site]
+		if j.kind=="train":
+			if not approach(i,work_point(s),dt):continue
+			if s.queue.is_empty() or s.queue[0]!=i:continue
+			j.timer+=dt
+			if j.timer>=15:
+				military.finish_training(i,j.resource);s.queue.pop_front();jobs.erase(i);message="Troop training completed."
+			continue
+		if j.stage=="deliver":
+			var dest:int=storage_for(j.resource,s.pos)
+			if dest<0:continue
+			if not approach(i,sites[dest].pos,dt):continue
+			var added:int=economy.produce(j.resource,j.cargo)
+			j.cargo-=added
+			if j.cargo<=0:j.stage="travel";j.timer=0.0
+			continue
+		if not role_matches(residents.profiles[i],required_role(s)):
+			jobs.erase(i);continue
+		if not approach(i,work_point(s),dt):continue
+		if not s.complete:
+			s.progress+=dt
+			visuals[j.site].get_node("Tag").text="%s • %.0f%%"%[s.kind,100*s.progress/TEMPLATES[s.kind][2]]
+			if s.progress>=TEMPLATES[s.kind][2]:
+				s.complete=true;s.progress=0.0
+				visuals[j.site].queue_free();visuals[j.site]=render_site(s)
+				message=s.kind+" completed."
+				for k in jobs.keys():
+					if jobs[k].site==j.site and role_matches(residents.profiles[k],"Worker"):jobs.erase(k)
+			continue
+		j.timer+=dt
+		var resource:String=""
+		var qty:=0
+		if RESOURCES.has(s.kind):
+			if j.timer<RESOURCES[s.kind][1]:continue
+			resource="food" if s.kind=="fish" else s.kind;qty=mini(s.remaining,RESOURCES[s.kind][0]);s.remaining-=qty
+		elif s.kind=="Farmland":
+			if j.timer<8:continue
+			resource=CROPS[s.crop];qty=12
+		elif s.kind=="Smelter":
+			if j.timer<8:continue
+			if economy.spend("ore",2):resource="iron";qty=3
+			elif economy.spend("gold_ore",2):resource="gold";qty=4
+			elif economy.spend("silver_ore",2):resource="silver";qty=3
+			elif economy.spend("copper_ore",2):resource="copper";qty=3
+		elif s.kind=="Blacksmith":
+			if j.timer<10:continue
+			if economy.amount("iron")>=2 and economy.amount("wood")>=1:
+				economy.spend("iron",2);economy.spend("wood",1);resource="tools";qty=1
+		elif s.kind=="Kitchen":
+			if j.timer<8:continue
+			if economy.spend("grain",3):resource="food";qty=10
+		elif s.kind=="Library":
+			if j.timer<10:continue
+			resource="research";qty=3
+		j.timer=0.0
+		if qty>0:j.resource=resource;j.cargo=qty;j.stage="deliver"
+
+func snapshot()->Dictionary:
+	return {"version":1,"sites":sites.duplicate(true),"jobs":jobs.duplicate(true),"next_id":next_id,"difficulty":difficulty}
+
+static func valid(d:Variant)->bool:
+	if not d is Dictionary or d.get("version")!=1 or not d.get("sites") is Array or d.sites.size()>150 or not d.get("jobs") is Dictionary or not d.get("difficulty") is int or d.difficulty<0 or d.difficulty>3:return false
+	if not d.get("next_id") is int or d.next_id<0:return false
+	for s in d.sites:
+		if not s is Dictionary or (not TEMPLATES.has(s.get("kind")) and not RESOURCES.has(s.get("kind"))):return false
+		if not s.get("pos") is Vector2 or not s.pos.is_finite() or s.pos.length()>730 or not s.get("complete") is bool or not s.get("queue") is Array:return false
+		if not s.get("remaining") is int or s.remaining<0 or s.remaining>120 or not s.get("crop") in CROPS:return false
+		if not (s.get("progress") is float or s.get("progress") is int) or not is_finite(float(s.progress)) or s.progress<0:return false
+		if not s.get("rotation") is int or not s.get("id") is int:return false
+		for i in s.queue:
+			if not i is int or i<0 or i>=75:return false
+	for i in d.jobs:
+		if not i is int or i<0 or i>=75:return false
+		var j=d.jobs[i]
+		if not j is Dictionary or not j.get("site") is int or j.site<0 or j.site>=d.sites.size() or j.get("kind") not in ["work","train"] or j.get("stage") not in ["travel","deliver"]:return false
+		if not j.get("cargo") is int or j.cargo<0 or j.cargo>20 or not (j.get("timer") is float or j.get("timer") is int) or not is_finite(float(j.timer)):return false
+		if not j.get("resource") is String:return false
+		if j.kind=="train" and (j.resource not in ["Swordsman","Spearman","Archer"] or d.sites[j.site].kind!="Barracks"):return false
+		if j.stage=="deliver" and j.resource not in ["wood","stone","gold","food","grain","ore","iron","cloth","leather","tools","research","gold_ore","silver_ore","copper_ore","silver","copper","clay","fish"]:return false
+	return true
+
+func restore(d:Dictionary)->void:
+	for a in visuals:a.queue_free()
+	visuals.clear();sites=d.sites.duplicate(true);jobs=d.jobs.duplicate(true);next_id=d.next_id
+	difficulty=d.difficulty;military.raid_interval=[600.0,600.0,360.0,180.0][difficulty];military.raid_size=[0,3,4,6][difficulty]
+	for s in sites:visuals.append(render_site(s))

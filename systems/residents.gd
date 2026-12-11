@@ -1,5 +1,5 @@
 extends Node3D
-const ROLES=["Ruler","Guard","Worker","Servant","Scout","Farmer","Builder","Lumberjack","Miner","Blacksmith","Cook","Healer","Scholar","Archer","Swordsman","Spearman"]
+const ROLES=["Ruler","Guard","Worker","Servant","Scout","Farmer","Builder","Lumberjack","Miner","Blacksmith","Cook","Healer","Scholar","Archer","Swordsman","Spearman","Gatherer"]
 const OUTFITS=["Tunic","Robe","Leather armor","Chainmail","Plate armor"]
 const HAIR=["Short","Long","Bald","Hood"]
 const PERSONALITIES=["Calm","Brave","Diligent","Curious"]
@@ -9,6 +9,7 @@ var profiles:Array=[]
 var actors:Array[Node3D]=[]
 var ground:Node3D
 var controlled:=-1
+var physical_jobs:Dictionary={}
 var elapsed:=0.0
 var targets:Array[Vector2]=[]
 var rng:=RandomNumberGenerator.new()
@@ -111,7 +112,7 @@ func snapshot()->Dictionary:
 	return {"version":1,"profiles":profiles.duplicate(true)}
 
 static func valid(d:Variant)->bool:
-	if not d is Dictionary or d.get("version")!=1 or not d.get("profiles") is Array or d.profiles.size()<1 or d.profiles.size()>50:return false
+	if not d is Dictionary or d.get("version")!=1 or not d.get("profiles") is Array or d.profiles.size()<1 or d.profiles.size()>75:return false
 	for p in d.profiles:
 		if not p is Dictionary or not p.get("name") is String or p.name.length()>40:return false
 		if p.get("role") not in ROLES or p.get("outfit") not in OUTFITS or p.get("hair") not in HAIR or p.get("color") not in COLORS or p.get("personality") not in PERSONALITIES:return false
@@ -165,7 +166,7 @@ func tick(delta:float,direct_dir:Vector2,simulation:bool)->void:
 			actors[i].hide();continue
 		if i==controlled:
 			walking=move_actor(i,direct_dir,delta*4.5)
-		elif simulation and p.job!="Hold" and p.role not in ["Guard","Archer","Swordsman","Spearman"]:
+		elif simulation and not physical_jobs.has(i) and p.job!="Hold" and p.role not in ["Guard","Archer","Swordsman","Spearman"]:
 			var a:=actors[i]
 			var pos:=Vector2(a.position.x,a.position.z)
 			if pos.distance_to(targets[i])<.8:
@@ -183,7 +184,7 @@ func recruit()->bool:
 	var i:=profiles.size()
 	for j in profiles.size():
 		if profiles[j].health<=0:i=j;break
-	if i>=50:return false
+	if i>=75:return false
 	var p:Dictionary=profiles[0].duplicate(true)
 	p.merge({"name":"Settler %02d"%(i+1),"role":"Worker","outfit":"Tunic","hair":"Short","color":COLORS[i%COLORS.size()],"height":1.0,"width":1.0,"skin":i%3,"personality":"Calm","health":100.0,"energy":100.0,"hunger":80.0,"morale":80.0,"x":-8.0+float(i%10)*1.5,"z":12.0,"job":"Automatic"},true)
 	if i<profiles.size():

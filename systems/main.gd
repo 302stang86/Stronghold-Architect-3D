@@ -1,5 +1,30 @@
 extends Node3D
 
+const Gameplay = preload("res://systems/gameplay.gd")
+var gameplay:Node3D
+var gameplay_panel:Control
+var gameplay_title:Label
+var gameplay_details:Label
+var gameplay_notice:Label
+var template_picker:OptionButton
+var template_rotation:OptionButton
+var template_place:Button
+var site_crop:OptionButton
+var site_troop:OptionButton
+var site_count:SpinBox
+var site_actions:HBoxContainer
+var site_assign:Button
+var site_train:Button
+var site_idx:=-1
+var template_mode:=false
+var resource_bar:Label
+var difficulty_picker:OptionButton
+var legacy_test:=false
+var strategy_top:=false
+var drag_start:=Vector2.ZERO
+var dragging_units:=false
+var selection_box:ColorRect
+var control_groups:Dictionary={}
 const Military = preload("res://systems/military.gd")
 var military: Node3D
 var military_panel: Control
@@ -132,6 +157,10 @@ func _ready() -> void:
 	make_residents()
 	make_economy()
 	make_military()
+	make_gameplay()
+	selection_box=ColorRect.new();selection_box.color=Color(.5,.85,.4,.22);selection_box.mouse_filter=Control.MOUSE_FILTER_IGNORE;ui.add_child(selection_box);selection_box.hide()
+	# Older regression tests still exercise historical lower-level subsystems.
+	legacy_test=Array(OS.get_cmdline_user_args()).any(func(a):return a in ["--smoke-test","--persistence-write","--persistence-read","--map-test","--construction-test","--resident-test","--economy-test","--military-test"])
 	apply_settings()
 	new_world(42)
 	update_camera()
@@ -152,6 +181,8 @@ func _ready() -> void:
 		call_deferred("economy_test")
 	elif "--military-test" in OS.get_cmdline_user_args():
 		call_deferred("military_test")
+	elif "--gameplay-test" in OS.get_cmdline_user_args():
+		call_deferred("gameplay_test")
 
 func label(parent: Node,text_value: String, size: int=18) -> Label:
 	var l:=Label.new()
@@ -188,17 +219,19 @@ func panel_at(x: float,y: float,w: float,h: float) -> PanelContainer:
 func make_menu() -> void:
 	menu=panel_at(28,35,410,490)
 	var v:=VBoxContainer.new()
-	v.add_theme_constant_override("separation",12)
+	v.add_theme_constant_override("separation",5)
 	menu.add_child(v)
 	label(v,"STRONGHOLD",38)
 	label(v,"ARCHITECT 3D",30)
-	label(v,"FOUNDATION ALPHA  •  v0.30",14)
+	label(v,"GAMEPLAY OVERHAUL  •  v0.60",14)
 	label(v,"Establish your medieval settlement.",17)
 	label(v,"World seed",16)
 	seed_input=LineEdit.new()
 	seed_input.text="42"
 	seed_input.placeholder_text="Integer seed"
 	v.add_child(seed_input)
+	label(v,"Difficulty",14)
+	difficulty_picker=choice(v,Gameplay.DIFFICULTIES);difficulty_picker.select(1)
 	button(v,"New settlement",start_from_seed)
 	button(v,"Resume current settlement",resume)
 	load_button=button(v,"Load saved settlement",load_game)
@@ -218,13 +251,16 @@ func make_hud() -> void:
 	var row:=HBoxContainer.new()
 	row.add_theme_constant_override("separation",16)
 	top.add_child(row)
-	label(row,"STRONGHOLD  /  PHASE 6.1",17)
+	label(row,"STRONGHOLD  /  6A–D",17)
 	clock_label=label(row,"Day 1  •  08:00",17)
 	button(row,"Build (B)",toggle_construction)
 	button(row,"People (N)",toggle_residents)
 	button(row,"Economy (M)",toggle_economy)
 	button(row,"Military (K)",toggle_military)
 	button(row,"Menu",show_menu)
+	var resource_panel:=panel_at(14,85,850,48)
+	resource_panel.reparent(hud)
+	resource_bar=label(resource_panel,"",15)
 	var bottom:=panel_at(14,550,700,125)
 	bottom.reparent(hud)
 	var v:=VBoxContainer.new()
@@ -295,6 +331,7 @@ func new_world(value: int) -> void:
 	reset_residents(value)
 	reset_economy()
 	reset_military()
+	reset_gameplay(value,true)
 	current_seed=value
 	focus=Vector3.ZERO
 	yaw=0.65
@@ -309,6 +346,7 @@ func start_from_seed() -> void:
 		status.text="Enter a valid integer seed."
 		return
 	new_world(seed_input.text.to_int())
+	if is_instance_valid(gameplay):gameplay.set_difficulty(difficulty_picker.selected)
 	resume()
 
 func feedback(message: String, success: bool) -> void:
@@ -321,7 +359,8 @@ func feedback(message: String, success: bool) -> void:
 
 func save_game() -> void:
 	var snapshot:=ConfigFile.new()
-	snapshot.set_value("settlement","version",7)
+	snapshot.set_value("settlement","version",8 if is_instance_valid(gameplay) else 7)
+	if is_instance_valid(gameplay):snapshot.set_value("settlement","gameplay",gameplay.snapshot())
 	snapshot.set_value("settlement","military",military.snapshot())
 	snapshot.set_value("settlement","economy",economy.snapshot())
 	snapshot.set_value("settlement","residents",residents.snapshot())
@@ -369,6 +408,11 @@ func load_game() -> void:
 	if snapshot.get_value("settlement","version")>=6:
 		economy.restore(snapshot.get_value("settlement","economy"))
 	if snapshot.get_value("settlement","version")>=7:military.restore(snapshot.get_value("settlement","military"))
+	if is_instance_valid(gameplay):
+		if snapshot.get_value("settlement","version")>=8:gameplay.restore(snapshot.get_value("settlement","gameplay"))
+		else:
+			gameplay.jobs.clear()
+			gameplay.difficulty=1 if military.auto_raids else 0
 	day_seconds=float(snapshot.get_value("settlement","day_seconds"))
 	focus=snapshot.get_value("camera","focus")
 	yaw=float(snapshot.get_value("camera","yaw"))
@@ -383,8 +427,9 @@ func load_game() -> void:
 	feedback(("Backup restored" if recovered else "Settlement loaded")+" • Seed %d • Press Space to resume"%current_seed,true)
 
 func read_valid(snapshot: ConfigFile,path: String) -> bool:
-	if snapshot.load(path)!=OK or snapshot.get_value("settlement","version",0) not in [1,2,3,4,5,6,7]: return false
-	if snapshot.get_value("settlement","version")==7 and not Military.valid(snapshot.get_value("settlement","military",null)): return false
+	if snapshot.load(path)!=OK or snapshot.get_value("settlement","version",0) not in [1,2,3,4,5,6,7,8]: return false
+	if snapshot.get_value("settlement","version")==8 and not Gameplay.valid(snapshot.get_value("settlement","gameplay",null)): return false
+	if snapshot.get_value("settlement","version")>=7 and not Military.valid(snapshot.get_value("settlement","military",null)): return false
 	if snapshot.get_value("settlement","version")>=6 and not Economy.valid(snapshot.get_value("settlement","economy",null)): return false
 	if snapshot.get_value("settlement","version")>=5 and not Residents.valid(snapshot.get_value("settlement","residents",null)): return false
 	if snapshot.get_value("settlement","version")>=4 and not Construction.valid(snapshot.get_value("settlement","construction",null)): return false
@@ -411,6 +456,8 @@ func resume() -> void:
 	hud.show()
 
 func show_menu() -> void:
+	gameplay_panel.hide();template_mode=false
+	dragging_units=false;selection_box.hide()
 	military_panel.hide();rally_pending=false
 	if direct_mode: end_direct()
 	economy_panel.hide()
@@ -431,7 +478,7 @@ func update_camera() -> void:
 		camera.look_at(a.position+Vector3.UP*1.15)
 		return
 	camera.far=2500 if editor_active else 1000
-	if editor_active and top_view:
+	if (editor_active and top_view) or (not editor_active and strategy_top):
 		camera.projection=Camera3D.PROJECTION_ORTHOGONAL
 		camera.size=distance
 		camera.position=focus+Vector3(0,200,0)
@@ -451,6 +498,13 @@ func _unhandled_input(event: InputEvent) -> void:
 		else: resume()
 	if not running: return
 	if event is InputEventKey and event.pressed and not event.echo:
+		if is_instance_valid(gameplay) and event.keycode>=KEY_1 and event.keycode<=KEY_9:
+			var group:int=event.keycode-KEY_1+1
+			if event.ctrl_pressed:control_groups[group]=gameplay.selected_ids.duplicate();feedback("Control group %d saved."%group,true)
+			else:gameplay.selected_ids=control_groups.get(group,[]).duplicate();feedback("Selected group %d."%group,true)
+			return
+		if event.keycode==KEY_TAB and not direct_mode:
+			strategy_top=not strategy_top;update_camera();return
 		if event.keycode==KEY_K: toggle_military(); return
 		if event.keycode==KEY_F and direct_mode:
 			if not paused:feedback(military.direct_attack(),true)
@@ -464,6 +518,27 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_B:
 		toggle_construction()
 		return
+	if is_instance_valid(gameplay) and not direct_mode and not rally_pending:
+		if event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT:
+			if event.pressed:
+				drag_start=event.position;dragging_units=not template_mode
+				if template_mode:world_click(event)
+			elif dragging_units:
+				dragging_units=false;selection_box.hide()
+				if drag_start.distance_to(event.position)>12:
+					var rect:=Rect2(drag_start,event.position-drag_start).abs()
+					if not event.shift_pressed:gameplay.selected_ids.clear()
+					for i in residents.actors.size():
+						var p:Vector3=residents.actors[i].position+Vector3.UP
+						if residents.profiles[i].health>0 and not camera.is_position_behind(p) and rect.has_point(camera.unproject_position(p)) and i not in gameplay.selected_ids:gameplay.selected_ids.append(i)
+					feedback("%d residents selected."%gameplay.selected_ids.size(),true)
+				else:world_click(event)
+			return
+		if event is InputEventMouseMotion and dragging_units:
+			var rect:=Rect2(drag_start,event.position-drag_start).abs()
+			selection_box.position=rect.position;selection_box.size=rect.size;selection_box.show();return
+		if event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_RIGHT:
+			world_click(event);return
 	if rally_pending and event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_LEFT:
 		var hit:=strategy_point(event.position)
 		if hit.is_finite():
@@ -494,9 +569,10 @@ func _process(delta: float) -> void:
 	if not typing and Input.is_physical_key_pressed(KEY_Q): yaw+=delta
 	if not typing and Input.is_physical_key_pressed(KEY_E): yaw-=delta
 	if typing: dir=Vector3.ZERO
-	if not direct_mode: focus+=dir.normalized().rotated(Vector3.UP,0.0 if editor_active and top_view else yaw)*delta*distance*0.6
+	if not direct_mode: focus+=dir.normalized().rotated(Vector3.UP,0.0 if (editor_active and top_view) or strategy_top else yaw)*delta*distance*0.6
 	if running and is_instance_valid(residents):
 		var move:=dir.rotated(Vector3.UP,yaw) if direct_mode else Vector3.ZERO
+		if is_instance_valid(gameplay):residents.physical_jobs=gameplay.jobs.duplicate();residents.physical_jobs.merge(gameplay.move_orders)
 		residents.tick(delta,Vector2(move.x,move.z),not paused)
 		if resident_panel.visible: refresh_resident_stats()
 	var limit: float = editor_world.map_size/2.0 if editor_active else float(custom_map.get("size",256))/2.0
@@ -507,6 +583,7 @@ func _process(delta: float) -> void:
 	if not paused:
 		day_seconds+=delta*speed
 		economy.advance(delta*speed)
+		if is_instance_valid(gameplay):gameplay.tick(delta*speed)
 		military.tick(delta*speed)
 		if direct_mode and residents.profiles[residents.controlled].health<=0:end_direct()
 	military_alert.text=military.message if military.enemies.size()>0 else ("Next raid: %.0f s"%military.next_raid if military.auto_raids else "Automatic raids disabled")
@@ -514,6 +591,16 @@ func _process(delta: float) -> void:
 		refresh_military_stats();refresh_training()
 	if economy_panel.visible: refresh_economy()
 	if construction_panel.visible: construction_resources.text="Wood %d  |  Stone %d  |  Gold %d"%[construction.wood,construction.stone,construction.gold]
+	resource_bar.text="Wood %d   Stone %d   Gold %d   Food %d   Iron %d   Population %d/%d"%[construction.wood,construction.stone,construction.gold,economy.amount("food"),economy.amount("iron"),economy.living(),economy.housing()]
+	if is_instance_valid(gameplay):
+		for i in residents.actors.size():
+			var a:Node3D=residents.actors[i]
+			var ring:=a.get_node_or_null("Selection")
+			if i in gameplay.selected_ids and ring==null:
+				var mesh:=TorusMesh.new();mesh.inner_radius=.45;mesh.outer_radius=.53
+				ring=residents.mesh(a,mesh,Vector3(0,.05,0),residents.material("#a7df76"));ring.name="Selection"
+			elif i not in gameplay.selected_ids and ring!=null:ring.queue_free()
+	if gameplay_panel.visible and site_idx>=0:refresh_site()
 	clock_label.text=clock_text()
 
 func smoke_test() -> void:
@@ -799,6 +886,7 @@ func install_custom_map(data: Dictionary) -> void:
 	reset_residents(str(data.seed).to_int())
 	reset_economy()
 	reset_military()
+	reset_gameplay(str(data.seed).to_int(),true)
 	custom_map=data.duplicate(true)
 	current_seed=str(data.seed).to_int()
 
@@ -879,6 +967,8 @@ func make_construction() -> void:
 
 func toggle_construction() -> void:
 	if not running:return
+	if is_instance_valid(gameplay):
+		open_templates();return
 	military_panel.hide();rally_pending=false
 	if direct_mode: end_direct()
 	economy_panel.hide()
@@ -996,6 +1086,8 @@ func apply_resident()->void:
 	if p.health<=0:return
 	if not resident_name.text.strip_edges().is_empty():p.name=resident_name.text.strip_edges()
 	var chosen_role:String=Residents.ROLES[role_picker.selected]
+	if is_instance_valid(gameplay) and (gameplay.jobs.get(i,{}).get("kind")=="train" or (chosen_role in Gameplay.MILITARY and chosen_role!=p.role)):
+		feedback("Use the barracks to train soldiers.",false);return
 	if chosen_role in Military.CLASSES and chosen_role!=p.role:
 		var err:String=military.train(i,chosen_role)
 		if not err.is_empty():feedback(err,false);return
@@ -1006,6 +1098,7 @@ func apply_resident()->void:
 
 func toggle_residents()->void:
 	if not running:return
+	gameplay_panel.hide();template_mode=false
 	military_panel.hide();rally_pending=false
 	if direct_mode:end_direct()
 	economy_panel.hide()
@@ -1085,13 +1178,14 @@ func make_economy()->void:
 		economy_notice.text=err if not err.is_empty() else "New worker joined the settlement."
 		refresh_resident_picker();refresh_economy())
 	button(v,"Assign professions (People)",toggle_residents)
-	economy_notice=label(v,"Production runs every 10 simulated seconds.",14)
+	economy_notice=label(v,"Resources arrive when workers deliver cargo.",14)
 	economy_notice.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	button(v,"Close",toggle_economy)
 	economy_panel.hide()
 
 func toggle_economy()->void:
 	if not running:return
+	gameplay_panel.hide();template_mode=false
 	military_panel.hide();rally_pending=false
 	if direct_mode:end_direct()
 	building=false;construction_panel.hide();resident_panel.hide()
@@ -1102,7 +1196,7 @@ func toggle_economy()->void:
 
 func refresh_economy()->void:
 	var lines:Array[String]=["Population: %d / %d"%[economy.living(),economy.housing()],"Morale: %.0f%%  |  Cycle: %d"%[economy.morale(),economy.cycles],"Storage per resource: %d"%economy.capacity(),""]
-	for k in ["wood","stone","gold","food","grain","ore","iron","cloth","leather","tools","research"]:
+	for k in ["wood","stone","gold","food","grain","ore","iron","cloth","leather","tools","research","gold_ore","silver_ore","copper_ore","silver","copper","clay","fish"]:
 		var change:int=economy.report.get(k,0)
 		lines.append("%s: %d  (%+d)"%[k.capitalize(),economy.amount(k),change])
 	lines.append("Next cycle: %.0f s"%(Economy.INTERVAL-economy.elapsed))
@@ -1230,8 +1324,9 @@ func refresh_training()->void:
 	var err:String=military.training_error(i,role)
 	costs.append("Ready to train." if err.is_empty() else err)
 	training_cost.text="\n".join(costs)
-	training_button.disabled=training_picker.selected<0
-	starter_button.disabled=military.starter_claimed
+	training_button.disabled=training_picker.selected<0 or is_instance_valid(gameplay)
+	if is_instance_valid(gameplay):training_cost.text="Train troops by clicking a completed Barracks."
+	starter_button.disabled=military.starter_claimed or is_instance_valid(gameplay)
 	starter_button.text="Starter equipment claimed" if military.starter_claimed else "Claim starter equipment (once)"
 
 func claim_training_kit()->void:
@@ -1253,6 +1348,7 @@ func refresh_military_stats()->void:
 
 func toggle_military()->void:
 	if not running:return
+	gameplay_panel.hide();template_mode=false
 	if direct_mode:end_direct()
 	economy_panel.hide();resident_panel.hide();construction_panel.hide();building=false;rally_pending=false
 	military_panel.visible=not military_panel.visible
@@ -1347,3 +1443,209 @@ func military_test()->void:
 	for suffix in ["",".bak",".tmp"]:DirAccess.remove_absolute(save_path+suffix)
 	print("MILITARY_PASS")
 	get_tree().quit()
+
+func reset_gameplay(seed_value:int,fresh:bool)->void:
+	gameplay=null
+	control_groups.clear();dragging_units=false;selection_box.hide()
+	gameplay_panel.hide();site_idx=-1;template_mode=false
+	if legacy_test:return
+	gameplay=Gameplay.new();world.add_child(gameplay)
+	gameplay.setup(world,residents,economy,military,seed_value,fresh)
+	residents.physical_jobs=gameplay.jobs
+	refresh_resident_picker()
+
+func make_gameplay()->void:
+	gameplay_panel=panel_at(895,140,370,390)
+	var scroll:=ScrollContainer.new();scroll.custom_minimum_size=Vector2(320,350);scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED;gameplay_panel.add_child(scroll)
+	var v:=VBoxContainer.new();v.size_flags_horizontal=Control.SIZE_EXPAND_FILL;scroll.add_child(v)
+	gameplay_title=label(v,"BUILDING",20)
+	gameplay_details=label(v,"",15);gameplay_details.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	template_picker=choice(v,Gameplay.TEMPLATES.keys())
+	template_picker.item_selected.connect(func(_i):refresh_template())
+	template_rotation=choice(v,["0°","90°","180°","270°"])
+	template_place=button(v,"Place selected blueprint",func():template_mode=true;gameplay_notice.text="Click open terrain to place.")
+	site_crop=choice(v,Gameplay.CROPS.keys())
+	site_crop.item_selected.connect(func(i):
+		if site_idx>=0 and gameplay.sites[site_idx].kind=="Farmland":gameplay.sites[site_idx].crop=site_crop.get_item_text(i))
+	site_troop=choice(v,Military.CLASSES)
+	site_count=spin(v,"Quantity / workers",0,10,1,1)
+	site_assign=button(v,"Assign workers",func():
+		var s:Dictionary=gameplay.sites[site_idx]
+		var cap:int=Gameplay.TEMPLATES[s.kind][3] if not s.complete else 6
+		var count:int=gameplay.assign_count(site_idx,mini(cap,int(site_count.value)),gameplay.required_role(s))
+		gameplay_notice.text="%d assigned to nearest deposit."%count if s.complete and s.kind in ["Mining camp","Lumber camp"] else "%d assigned. Unassigned matching professions only."%count)
+	site_train=button(v,"Queue training",func():
+		var err:String=gameplay.queue_training(site_idx,site_troop.get_item_text(site_troop.selected),int(site_count.value))
+		gameplay_notice.text="Training queued." if err.is_empty() else err)
+	gameplay_notice=label(v,"",14);gameplay_notice.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	button(v,"Close",func():gameplay_panel.hide();template_mode=false;site_idx=-1)
+	gameplay_panel.hide()
+
+func open_templates()->void:
+	if direct_mode:end_direct()
+	military_panel.hide();resident_panel.hide();economy_panel.hide();construction_panel.hide();building=false;rally_pending=false
+	gameplay_panel.show();site_idx=-1;template_mode=false
+	gameplay_title.text="BUILD TEMPLATES"
+	template_picker.show();template_rotation.show();template_place.show()
+	site_crop.hide();site_troop.hide();site_assign.hide();site_train.hide();site_count.hide()
+	refresh_template();gameplay_notice.text="Select a structure, then place its blueprint."
+
+func refresh_template()->void:
+	if not is_instance_valid(gameplay) or site_idx>=0:return
+	var kind:=template_picker.get_item_text(template_picker.selected)
+	var c:Array=Gameplay.TEMPLATES[kind]
+	gameplay_details.text="%s\nWood %d • Stone %d\nBuild work: %d seconds • up to %d workers"%[kind,c[0],c[1],c[2],c[3]]
+
+func open_site(idx:int)->void:
+	site_idx=idx;template_mode=false
+	military_panel.hide();resident_panel.hide();economy_panel.hide();construction_panel.hide();building=false
+	gameplay_panel.show()
+	template_picker.hide();template_rotation.hide();template_place.hide()
+	var s:Dictionary=gameplay.sites[idx]
+	site_crop.visible=s.kind=="Farmland" and s.complete
+	if site_crop.visible:site_crop.select(Gameplay.CROPS.keys().find(s.crop))
+	site_troop.visible=s.kind=="Barracks" and s.complete
+	site_train.visible=site_troop.visible
+	site_assign.visible=not gameplay.required_role(s).is_empty()
+	site_count.visible=site_assign.visible or site_train.visible
+	site_count.value=1
+	gameplay_notice.text="Select a quantity and assign." if site_assign.visible or site_train.visible else "Operational storage or housing."
+	refresh_site()
+
+func refresh_site()->void:
+	if site_idx<0 or site_idx>=gameplay.sites.size():return
+	var s:Dictionary=gameplay.sites[site_idx]
+	gameplay_title.text=gameplay.site_name(s)
+	var count:=0;var cargo:=0
+	for j in gameplay.jobs.values():
+		if j.site==site_idx:count+=1;cargo+=j.cargo
+	var detail:="Assigned: %d  |  In transit: %d"%[count,cargo]
+	if not s.complete:detail+="\nBuild progress: %.0f%%"%(100*s.progress/Gameplay.TEMPLATES[s.kind][2])
+	elif Gameplay.RESOURCES.has(s.kind):detail+="\nDeposit: %d / 120 (regenerates)"%s.remaining
+	elif s.kind=="Barracks":
+		detail+="\nTraining queue: %d"%s.queue.size()
+		var role:String=Military.CLASSES[site_troop.selected]
+		for k in Military.COSTS[role]:detail+="\n%s: %d required / %d available"%[k.capitalize(),Military.COSTS[role][k]*int(site_count.value),economy.amount(k)]
+	elif s.kind=="Farmland":detail+="\nCrop: "+s.crop
+	if s.complete and ((s.kind=="Barracks" and not site_train.visible) or (s.kind=="Farmland" and not site_crop.visible) or (site_assign.visible and gameplay.required_role(s).is_empty())):open_site(site_idx);return
+	gameplay_details.text=detail
+
+func world_click(e:InputEventMouseButton)->void:
+	var p:=strategy_point(e.position)
+	if not p.is_finite():return
+	if template_mode and e.button_index==MOUSE_BUTTON_LEFT:
+		var err:String=gameplay.place(template_picker.get_item_text(template_picker.selected),p,template_rotation.selected)
+		if err.is_empty():open_site(gameplay.sites.size()-1);gameplay_notice.text="Blueprint placed. Builders are on their way."
+		else:gameplay_notice.text=err
+		return
+	var nearest:=-1;var dist:=6.0
+	for i in gameplay.sites.size():
+		var d:float=p.distance_to(gameplay.sites[i].pos)
+		if d<dist:nearest=i;dist=d
+	# Select a nearby resident using projected screen positions.
+	var person:=-1;var pixels:=24.0
+	for i in residents.actors.size():
+		if residents.profiles[i].health<=0:continue
+		var a:Node3D=residents.actors[i]
+		if camera.is_position_behind(a.position+Vector3.UP):continue
+		var d:=camera.unproject_position(a.position+Vector3.UP).distance_to(e.position)
+		if d<pixels:person=i;pixels=d
+	if e.button_index==MOUSE_BUTTON_RIGHT:
+		if gameplay.selected_ids.is_empty():return
+		if nearest>=0:
+			var assigned:=0
+			for i in gameplay.selected_ids:
+				if gameplay.assign_one(i,nearest):assigned+=1
+			feedback("%d residents assigned."%assigned,assigned>0)
+		else:
+			military.order(gameplay.selected_ids,"Rally",p)
+			for i in gameplay.selected_ids:
+				if i>=residents.profiles.size() or residents.profiles[i].health<=0 or residents.profiles[i].role in Gameplay.MILITARY:continue
+				if gameplay.jobs.get(i,{}).get("cargo",0)>0 or gameplay.jobs.get(i,{}).get("kind")=="train":continue
+				gameplay.jobs.erase(i);gameplay.paths.erase(i);gameplay.move_orders[i]=p;residents.profiles[i].job="Hold"
+			feedback("Move order issued to selected units.",true)
+		return
+	if person>=0 and (nearest<0 or e.shift_pressed):
+		if not e.shift_pressed:gameplay.selected_ids.clear()
+		if person not in gameplay.selected_ids:gameplay.selected_ids.append(person)
+		if e.double_click:
+			for i in residents.profiles.size():
+				if residents.profiles[i].health>0 and residents.profiles[i].role==residents.profiles[person].role and i not in gameplay.selected_ids:gameplay.selected_ids.append(i)
+		feedback("Selected: "+residents.profiles[person].name+" • Shift-click adds units; right-click a work site.",true)
+		resident_picker.select(person);show_resident()
+		return
+	if nearest>=0:open_site(nearest)
+	else:gameplay.selected_ids.clear();gameplay_panel.hide();site_idx=-1
+
+func gameplay_test()->void:
+	new_world(42);resume();paused=true
+	assert(is_instance_valid(gameplay) and economy.physical)
+	assert(residents.profiles[3].role=="Worker" and residents.profiles[7].role=="Gatherer")
+	assert(gameplay.first_site("Barracks")==-1)
+	await get_tree().physics_frame
+	var start_wood:int=construction.wood
+	for _step in 1100:
+		gameplay.tick(.15)
+		if construction.wood>start_wood:break
+	assert(construction.wood>start_wood,"Gatherers must actually travel and deliver wood.")
+	new_world(42);paused=true
+	await get_tree().physics_frame
+	assert(gameplay.queue_training(-1,"Archer",1)!="")
+	assert(gameplay.place("Barracks",Vector2(30,30))=="")
+	var idx:int=gameplay.sites.size()-1
+	assert(not gameplay.sites[idx].complete)
+	# Actual builder travel and time, then actual trainee travel and queue completion.
+	for _step in 1200:
+		gameplay.tick(.15)
+		if gameplay.sites[idx].complete:break
+	assert(gameplay.sites[idx].complete,"Builders must reach and finish a blueprint.")
+	await get_tree().physics_frame
+	open_site(idx);site_troop.select(2);site_count.value=1;site_train.pressed.emit()
+	assert(gameplay.sites[idx].queue.size()==1)
+	var trainee:int=gameplay.sites[idx].queue[0]
+	for _step in 1200:
+		gameplay.tick(.15)
+		if residents.profiles[trainee].role=="Archer":break
+	assert(residents.profiles[trainee].role=="Archer","Trainee must reach barracks and finish training.")
+	# Release one idle worker and the spare gatherer for additional troop types.
+	assert(gameplay.queue_training(idx,"Swordsman",1)=="")
+	var sword:int=gameplay.sites[idx].queue[0]
+	for _step in 1200:
+		gameplay.tick(.15)
+		if residents.profiles[sword].role=="Swordsman":break
+	assert(residents.profiles[sword].role=="Swordsman")
+	assert(gameplay.queue_training(idx,"Spearman",1)=="")
+	var spear:int=gameplay.sites[idx].queue[0]
+	for _step in 1200:
+		gameplay.tick(.15)
+		if residents.profiles[spear].role=="Spearman":break
+	assert(residents.profiles[spear].role=="Spearman")
+	# Replenishment and farming delivery, without passive production.
+	var farm:int=gameplay.first_site("Farmland")
+	var before_food:int=economy.amount("food")
+	gameplay.sites[farm].crop="Vegetables"
+	for _step in 800:
+		gameplay.tick(.15)
+		if economy.amount("food")>before_food:break
+	assert(economy.amount("food")>before_food or economy.amount("food")==gameplay.capacity_for("food"))
+	var vein:int=gameplay.first_site("ore")
+	gameplay.sites[vein].remaining=0;gameplay.sites[vein].progress=0.0
+	gameplay.tick(15.0);assert(gameplay.sites[vein].remaining>0)
+	var node:int=gameplay.first_site("wood")
+	var gatherer:=-1
+	for i in gameplay.jobs:
+		if gameplay.jobs[i].site==node:gatherer=i;break
+	assert(gatherer>=0)
+	var pos:Vector2=gameplay.sites[node].pos
+	residents.actors[gatherer].position=Vector3(pos.x,world.height(pos.x,pos.y),pos.y)
+	var old:int=construction.wood
+	gameplay.jobs[gatherer].stage="travel";gameplay.jobs[gatherer].cargo=0;gameplay.jobs[gatherer].timer=0.0
+	gameplay.tick(5.0);assert(gameplay.jobs[gatherer].cargo>0 and construction.wood==old)
+	var store:int=gameplay.storage_for("wood");pos=gameplay.sites[store].pos
+	residents.actors[gatherer].position=Vector3(pos.x,world.height(pos.x,pos.y),pos.y)
+	gameplay.tick(.1);assert(construction.wood>old and gameplay.jobs[gatherer].cargo==0)
+	gameplay.set_difficulty(0);assert(not military.auto_raids)
+	save_path="user://gameplay_test.cfg";save_game();new_world(123);load_game()
+	assert(gameplay.sites[idx].complete and residents.profiles[trainee].role=="Archer" and gameplay.difficulty==0)
+	for suffix in ["",".bak",".tmp"]:DirAccess.remove_absolute(save_path+suffix)
+	print("GAMEPLAY_PASS");get_tree().quit()
