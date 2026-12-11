@@ -167,7 +167,14 @@ func tick(delta:float,direct_dir:Vector2,simulation:bool)->void:
 				targets[i]=center+Vector2(rng.randf_range(-3,3),rng.randf_range(-1.5,1.5))
 			walking=move_actor(i,targets[i]-pos,delta*1.5)
 			if not walking:targets[i]=pos
-		if simulation:
-			p.energy=clampf(p.energy+delta*(.25 if p.job=="Rest" else -.025),0,100)
-			p.hunger=clampf(p.hunger-delta*.018,0,100)
 		animate(i,walking)
+
+func recruit()->bool:
+	if profiles.size()>=50:return false
+	var i:=profiles.size()
+	var p:Dictionary=profiles[0].duplicate(true)
+	p.merge({"name":"Settler %02d"%(i+1),"role":"Worker","outfit":"Tunic","hair":"Short","color":COLORS[i%COLORS.size()],"height":1.0,"width":1.0,"skin":i%3,"personality":"Calm","health":100.0,"energy":100.0,"hunger":80.0,"morale":80.0,"x":-8.0+float(i%10)*1.5,"z":12.0,"job":"Automatic"},true)
+	profiles.append(p)
+	actors.append(model(i))
+	targets.append(Vector2(p.x,p.z))
+	return true

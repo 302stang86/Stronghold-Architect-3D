@@ -56,6 +56,9 @@ jobs:
           timeout 90 godot --headless -- --resident-test | tee resident-test.log
           grep -q RESIDENTS_PASS resident-test.log
           rm resident-test.log
+          timeout 90 godot --headless -- --economy-test | tee economy-test.log
+          grep -q ECONOMY_PASS economy-test.log
+          rm economy-test.log
       - name: Export native Windows executable
         run: |
           mkdir -p build
@@ -64,7 +67,7 @@ jobs:
           file build/StrongholdArchitect3D.exe
       - uses: actions/upload-artifact@v4
         with:
-          name: Stronghold-Architect-3D-Windows
+          name: Phase 5
           path: build/
           if-no-files-found: error
           retention-days: 30

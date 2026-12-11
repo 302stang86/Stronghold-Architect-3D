@@ -1,5 +1,11 @@
 extends Node3D
 
+const Economy = preload("res://systems/economy.gd")
+var economy: RefCounted
+var economy_panel: Control
+var economy_stats: Label
+var economy_notice: Label
+var ration_picker: OptionButton
 const Residents = preload("res://systems/residents.gd")
 const Construction = preload("res://systems/construction.gd")
 const MapEditor = preload("res://systems/medieval_map.gd")
@@ -110,6 +116,7 @@ func _ready() -> void:
 	make_editor()
 	make_construction()
 	make_residents()
+	make_economy()
 	apply_settings()
 	new_world(42)
 	update_camera()
@@ -126,6 +133,8 @@ func _ready() -> void:
 		call_deferred("construction_test")
 	elif "--resident-test" in OS.get_cmdline_user_args():
 		call_deferred("resident_test")
+	elif "--economy-test" in OS.get_cmdline_user_args():
+		call_deferred("economy_test")
 
 func label(parent: Node,text_value: String, size: int=18) -> Label:
 	var l:=Label.new()
@@ -187,15 +196,16 @@ func make_hud() -> void:
 	hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	hud.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	ui.add_child(hud)
-	var top:=panel_at(14,14,600,55)
+	var top:=panel_at(14,14,850,55)
 	top.reparent(hud)
 	var row:=HBoxContainer.new()
 	row.add_theme_constant_override("separation",16)
 	top.add_child(row)
-	label(row,"STRONGHOLD  /  FOUNDATION",17)
+	label(row,"STRONGHOLD  /  PHASE 5",17)
 	clock_label=label(row,"Day 1  •  08:00",17)
 	button(row,"Build (B)",toggle_construction)
 	button(row,"People (N)",toggle_residents)
+	button(row,"Economy (M)",toggle_economy)
 	button(row,"Menu",show_menu)
 	var bottom:=panel_at(14,550,700,125)
 	bottom.reparent(hud)
@@ -263,6 +273,7 @@ func new_world(value: int) -> void:
 	world.build(value)
 	reset_construction()
 	reset_residents(value)
+	reset_economy()
 	current_seed=value
 	focus=Vector3.ZERO
 	yaw=0.65
@@ -289,7 +300,8 @@ func feedback(message: String, success: bool) -> void:
 
 func save_game() -> void:
 	var snapshot:=ConfigFile.new()
-	snapshot.set_value("settlement","version",5)
+	snapshot.set_value("settlement","version",6)
+	snapshot.set_value("settlement","economy",economy.snapshot())
 	snapshot.set_value("settlement","residents",residents.snapshot())
 	snapshot.set_value("settlement","construction",construction.snapshot())
 	if not custom_map.is_empty(): snapshot.set_value("settlement","map",custom_map)
@@ -329,9 +341,11 @@ func load_game() -> void:
 		install_custom_map(snapshot.get_value("settlement","map"))
 	if snapshot.get_value("settlement","version")>=4:
 		construction.restore(snapshot.get_value("settlement","construction"))
-	if snapshot.get_value("settlement","version")==5:
+	if snapshot.get_value("settlement","version")>=5:
 		residents.restore(snapshot.get_value("settlement","residents"))
 		refresh_resident_picker()
+	if snapshot.get_value("settlement","version")>=6:
+		economy.restore(snapshot.get_value("settlement","economy"))
 	day_seconds=float(snapshot.get_value("settlement","day_seconds"))
 	focus=snapshot.get_value("camera","focus")
 	yaw=float(snapshot.get_value("camera","yaw"))
@@ -346,8 +360,9 @@ func load_game() -> void:
 	feedback(("Backup restored" if recovered else "Settlement loaded")+" • Seed %d • Press Space to resume"%current_seed,true)
 
 func read_valid(snapshot: ConfigFile,path: String) -> bool:
-	if snapshot.load(path)!=OK or snapshot.get_value("settlement","version",0) not in [1,2,3,4,5]: return false
-	if snapshot.get_value("settlement","version")==5 and not Residents.valid(snapshot.get_value("settlement","residents",null)): return false
+	if snapshot.load(path)!=OK or snapshot.get_value("settlement","version",0) not in [1,2,3,4,5,6]: return false
+	if snapshot.get_value("settlement","version")==6 and not Economy.valid(snapshot.get_value("settlement","economy",null)): return false
+	if snapshot.get_value("settlement","version")>=5 and not Residents.valid(snapshot.get_value("settlement","residents",null)): return false
 	if snapshot.get_value("settlement","version")>=4 and not Construction.valid(snapshot.get_value("settlement","construction",null)): return false
 	if (snapshot.get_value("settlement","version")==3 or snapshot.has_section_key("settlement","map")) and not MapEditor.valid(snapshot.get_value("settlement","map",null)): return false
 	var saved_seed= snapshot.get_value("settlement","seed",null)
@@ -373,6 +388,7 @@ func resume() -> void:
 
 func show_menu() -> void:
 	if direct_mode: end_direct()
+	economy_panel.hide()
 	resident_panel.hide()
 	building=false
 	construction_panel.hide()
@@ -410,6 +426,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		else: resume()
 	if not running: return
 	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode==KEY_M: toggle_economy(); return
 		if event.keycode==KEY_N: toggle_residents(); return
 		if event.keycode==KEY_C:
 			if direct_mode: end_direct()
@@ -434,14 +451,15 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _process(delta: float) -> void:
 	if not running and not editor_active: return
-	if get_viewport().gui_get_focus_owner() is LineEdit: return
+	var typing:=get_viewport().gui_get_focus_owner() is LineEdit
 	var dir:=Vector3.ZERO
 	if Input.is_physical_key_pressed(KEY_W): dir.z-=1
 	if Input.is_physical_key_pressed(KEY_S): dir.z+=1
 	if Input.is_physical_key_pressed(KEY_A): dir.x-=1
 	if Input.is_physical_key_pressed(KEY_D): dir.x+=1
-	if Input.is_physical_key_pressed(KEY_Q): yaw+=delta
-	if Input.is_physical_key_pressed(KEY_E): yaw-=delta
+	if not typing and Input.is_physical_key_pressed(KEY_Q): yaw+=delta
+	if not typing and Input.is_physical_key_pressed(KEY_E): yaw-=delta
+	if typing: dir=Vector3.ZERO
 	if not direct_mode: focus+=dir.normalized().rotated(Vector3.UP,0.0 if editor_active and top_view else yaw)*delta*distance*0.6
 	if running and is_instance_valid(residents):
 		var move:=dir.rotated(Vector3.UP,yaw) if direct_mode else Vector3.ZERO
@@ -452,7 +470,11 @@ func _process(delta: float) -> void:
 	focus.z=clampf(focus.z,-limit,limit)
 	update_camera()
 	if editor_active: return
-	if not paused: day_seconds+=delta*speed
+	if not paused:
+		day_seconds+=delta*speed
+		economy.advance(delta*speed)
+	if economy_panel.visible: refresh_economy()
+	if construction_panel.visible: construction_resources.text="Wood %d  |  Stone %d  |  Gold %d"%[construction.wood,construction.stone,construction.gold]
 	clock_label.text=clock_text()
 
 func smoke_test() -> void:
@@ -736,6 +758,7 @@ func install_custom_map(data: Dictionary) -> void:
 	world.restore(data)
 	reset_construction()
 	reset_residents(str(data.seed).to_int())
+	reset_economy()
 	custom_map=data.duplicate(true)
 	current_seed=str(data.seed).to_int()
 
@@ -817,6 +840,7 @@ func make_construction() -> void:
 func toggle_construction() -> void:
 	if not running:return
 	if direct_mode: end_direct()
+	economy_panel.hide()
 	resident_panel.hide()
 	building=not building
 	construction_panel.visible=building
@@ -937,6 +961,7 @@ func apply_resident()->void:
 func toggle_residents()->void:
 	if not running:return
 	if direct_mode:end_direct()
+	economy_panel.hide()
 	building=false;construction_panel.hide()
 	resident_panel.visible=not resident_panel.visible
 	if resident_panel.visible:refresh_resident_picker()
@@ -946,7 +971,7 @@ func start_direct()->void:
 	var i:=maxi(0,resident_picker.selected)
 	direct_camera={"focus":focus,"yaw":yaw,"distance":distance}
 	residents.controlled=i;direct_mode=true
-	resident_panel.hide();building=false;construction_panel.hide()
+	economy_panel.hide();resident_panel.hide();building=false;construction_panel.hide()
 	feedback("Direct control: "+residents.profiles[i].name+" • WASD move, Q/E rotate, C return",true)
 	update_camera()
 
@@ -985,4 +1010,95 @@ func resident_test()->void:
 			else: assert(before==after)
 	for suffix in ["",".bak",".tmp"]:DirAccess.remove_absolute(save_path+suffix)
 	print("RESIDENTS_PASS")
+	get_tree().quit()
+
+func reset_economy()->void:
+	economy=Economy.new()
+	economy.setup(construction,residents)
+	if is_instance_valid(economy_panel):economy_panel.hide()
+
+func make_economy()->void:
+	economy_panel=panel_at(930,80,340,600)
+	var scroll:=ScrollContainer.new()
+	scroll.custom_minimum_size=Vector2(310,560)
+	scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	economy_panel.add_child(scroll)
+	var v:=VBoxContainer.new()
+	v.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	scroll.add_child(v)
+	label(v,"SETTLEMENT ECONOMY",20)
+	economy_stats=label(v,"",16)
+	label(v,"Food ration per resident / cycle",14)
+	ration_picker=choice(v,Economy.RATIONS)
+	ration_picker.item_selected.connect(func(i):economy.ration=i)
+	button(v,"Recruit resident (20 gold / 10 food)",func():
+		var err:String=economy.recruit()
+		economy_notice.text=err if not err.is_empty() else "New worker joined the settlement."
+		refresh_resident_picker();refresh_economy())
+	button(v,"Assign professions (People)",toggle_residents)
+	economy_notice=label(v,"Production runs every 10 simulated seconds.",14)
+	economy_notice.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	button(v,"Close",toggle_economy)
+	economy_panel.hide()
+
+func toggle_economy()->void:
+	if not running:return
+	if direct_mode:end_direct()
+	building=false;construction_panel.hide();resident_panel.hide()
+	economy_panel.visible=not economy_panel.visible
+	if economy_panel.visible:
+		ration_picker.select(economy.ration)
+		refresh_economy()
+
+func refresh_economy()->void:
+	var lines:Array[String]=["Population: %d / %d"%[residents.profiles.size(),economy.housing()],"Morale: %.0f%%  |  Cycle: %d"%[economy.morale(),economy.cycles],"Storage per resource: %d"%economy.capacity(),""]
+	for k in ["wood","stone","gold","food","grain","ore","iron","cloth","leather","tools","research"]:
+		var change:int=economy.report.get(k,0)
+		lines.append("%s: %d  (%+d)"%[k.capitalize(),economy.amount(k),change])
+	lines.append("Next cycle: %.0f s"%(Economy.INTERVAL-economy.elapsed))
+	economy_stats.text="\n".join(lines)
+
+func economy_test()->void:
+	new_world(42)
+	resume()
+	paused=true
+	toggle_economy()
+	assert(economy_panel.visible)
+	residents.profiles[3].role="Farmer"
+	residents.profiles[4].role="Lumberjack"
+	residents.profiles[5].role="Miner"
+	residents.profiles[6].role="Cook"
+	residents.profiles[7].role="Blacksmith"
+	residents.profiles[8].role="Scholar"
+	var before:int=construction.wood
+	economy.advance(9.0)
+	assert(construction.wood==before and economy.cycles==0)
+	economy.advance(1.0)
+	assert(construction.wood>before and economy.stock.research>0 and economy.stock.tools>0)
+	assert(economy.recruit()=="" and residents.profiles.size()==11)
+	assert(economy.recruit()=="" and residents.profiles.size()==12)
+	assert(economy.recruit()!="")
+	var cap:int=economy.capacity()
+	economy.stock.cloth=cap-1
+	assert(economy.produce("cloth",5)==1 and economy.stock.cloth==cap)
+	var old_wood:int=construction.wood
+	assert(construction.build_piece("Wood floor",20,20,0,0)=="")
+	assert(economy.amount("wood")==old_wood-6)
+	for side in 4:assert(construction.build_piece("Wood wall",20,20,0,side)=="")
+	assert(construction.assign_room(20,20,0,"Bedroom")=="")
+	assert(construction.build_piece("Bed",20,20,0,0)=="")
+	assert(economy.housing()==14)
+	economy.stock.food=0
+	for p in residents.profiles:p.job="Hold"
+	var morale_before:float=economy.morale()
+	economy.advance(10.0)
+	assert(economy.morale()<morale_before and economy.stock.food==0)
+	economy.ration=2
+	economy.advance(3.0)
+	var data:Dictionary=economy.snapshot()
+	var wood:int=construction.wood
+	save_path="user://economy_test.cfg";save_game();new_world(123);load_game()
+	assert(economy.snapshot()==data and construction.wood==wood and residents.profiles.size()==12)
+	for suffix in ["",".bak",".tmp"]:DirAccess.remove_absolute(save_path+suffix)
+	print("ECONOMY_PASS")
 	get_tree().quit()
