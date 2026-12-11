@@ -6,6 +6,10 @@ var military_panel: Control
 var military_stats: Label
 var military_notice: Label
 var military_picker: OptionButton
+var training_picker: OptionButton
+var training_button: Button
+var starter_button: Button
+var training_cost: Label
 var class_picker: OptionButton
 var auto_raid_check: CheckButton
 var rally_pending:=false
@@ -214,7 +218,7 @@ func make_hud() -> void:
 	var row:=HBoxContainer.new()
 	row.add_theme_constant_override("separation",16)
 	top.add_child(row)
-	label(row,"STRONGHOLD  /  PHASE 6",17)
+	label(row,"STRONGHOLD  /  PHASE 6.1",17)
 	clock_label=label(row,"Day 1  •  08:00",17)
 	button(row,"Build (B)",toggle_construction)
 	button(row,"People (N)",toggle_residents)
@@ -506,7 +510,8 @@ func _process(delta: float) -> void:
 		military.tick(delta*speed)
 		if direct_mode and residents.profiles[residents.controlled].health<=0:end_direct()
 	military_alert.text=military.message if military.enemies.size()>0 else ("Next raid: %.0f s"%military.next_raid if military.auto_raids else "Automatic raids disabled")
-	if military_panel.visible:refresh_military_stats()
+	if military_panel.visible:
+		refresh_military_stats();refresh_training()
 	if economy_panel.visible: refresh_economy()
 	if construction_panel.visible: construction_resources.text="Wood %d  |  Stone %d  |  Gold %d"%[construction.wood,construction.stone,construction.gold]
 	clock_label.text=clock_text()
@@ -1153,9 +1158,10 @@ func reset_military()->void:
 	world.add_child(military)
 	military.setup(world,residents,economy)
 	military_panel.hide();rally_pending=false
+	training_picker.clear();military_picker.clear()
 
 func make_military()->void:
-	military_panel=panel_at(930,80,340,600)
+	military_panel=panel_at(900,80,370,600)
 	var scroll:=ScrollContainer.new()
 	scroll.custom_minimum_size=Vector2(310,560)
 	scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
@@ -1163,34 +1169,83 @@ func make_military()->void:
 	var v:=VBoxContainer.new();v.size_flags_horizontal=Control.SIZE_EXPAND_FILL;scroll.add_child(v)
 	label(v,"MILITARY / DEFENSE",20)
 	military_stats=label(v,"",15)
-	label(v,"Resident / squad",14)
-	military_picker=choice(v,[])
-	label(v,"Train selected resident",14)
+	label(v,"TRAINING",16)
+	label(v,"Choose a living resident",14)
+	training_picker=choice(v,[])
 	class_picker=choice(v,Military.CLASSES)
-	button(v,"Train (see cost below)",func():
-		var err:String=military.train(military_picker.selected-1,Military.CLASSES[class_picker.selected])
-		military_notice.text="Training complete." if err.is_empty() else err
-		refresh_military_picker();refresh_resident_picker())
-	label(v,"Sword: 15 gold, 2 iron\nSpear: 12 gold, 3 wood, 1 iron\nBow: 12 gold, 4 wood, 2 cloth",14)
+	training_cost=label(v,"",14)
+	training_cost.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	training_picker.item_selected.connect(func(_i):refresh_training())
+	class_picker.item_selected.connect(func(_i):refresh_training())
+	training_button=button(v,"Train selected resident",train_selected)
+	military_notice=label(v,"Select a resident and class.",14)
+	military_notice.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	starter_button=button(v,"Claim starter equipment (once)",claim_training_kit)
+	label(v,"40 gold / 10 wood / 6 iron / 4 cloth",13)
+	label(v,"COMMANDS",16)
+	military_picker=choice(v,[])
 	button(v,"Defend settlement",func():military.order(military_selection(),"Defend",Vector2(0,18));military_notice.text="Defend order issued.")
 	button(v,"Hold position",func():military.order(military_selection(),"Hold",Vector2.ZERO);military_notice.text="Hold order issued.")
 	button(v,"Rally to map location",func():rally_pending=true;military_notice.text="Click dry terrain to issue rally order.")
 	auto_raid_check=CheckButton.new();auto_raid_check.text="Automatic raids";v.add_child(auto_raid_check)
 	auto_raid_check.toggled.connect(func(on):military.auto_raids=on)
 	button(v,"Start test raid",func():military_notice.text="Raid started." if military.spawn_raid() else "Raid already active.")
-	military_notice=label(v,"",14);military_notice.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	button(v,"Close",toggle_military)
 	military_panel.hide()
 
 func military_selection()->Array:
 	if military_picker.selected<=0:return military.soldiers()
-	return [military_picker.selected-1]
+	return [military_picker.get_selected_id()]
 
 func refresh_military_picker()->void:
-	var prev:=maxi(0,military_picker.selected)
-	military_picker.clear();military_picker.add_item("All soldiers")
-	for p in residents.profiles:military_picker.add_item(p.name+" / "+p.role+(" (fallen)" if p.health<=0 else ""))
-	military_picker.select(mini(prev,military_picker.item_count-1))
+	var previous_id:=military_picker.get_selected_id() if military_picker.selected>=0 else -1
+	var previous_trainee:=training_picker.get_selected_id() if training_picker.selected>=0 else -1
+	military_picker.clear();military_picker.add_item("All soldiers",999)
+	training_picker.clear()
+	var selected_training:=-1
+	var first_civilian:=-1
+	var selected_command:=0
+	for i in residents.profiles.size():
+		var p:Dictionary=residents.profiles[i]
+		if p.health<=0:continue
+		if p.role in Military.ROLES:
+			military_picker.add_item(p.name+" / "+p.role,i)
+			if i==previous_id:selected_command=military_picker.item_count-1
+		if p.role=="Ruler":continue
+		training_picker.add_item(p.name+" / "+p.role,i)
+		if i==previous_trainee:selected_training=training_picker.item_count-1
+		if first_civilian<0 and p.role not in Military.ROLES:first_civilian=training_picker.item_count-1
+	military_picker.select(selected_command)
+	if training_picker.item_count>0:
+		training_picker.select(selected_training if selected_training>=0 else maxi(0,first_civilian))
+	refresh_training()
+
+func refresh_training()->void:
+	if not is_instance_valid(military) or not is_instance_valid(training_cost):return
+	var role:String=Military.CLASSES[class_picker.selected]
+	var costs:Array[String]=[]
+	for k in Military.COSTS[role]:
+		costs.append("%s: %d required / %d available"%[k.capitalize(),Military.COSTS[role][k],economy.amount(k)])
+	var i:=training_picker.get_selected_id() if training_picker.selected>=0 else -1
+	var err:String=military.training_error(i,role)
+	costs.append("Ready to train." if err.is_empty() else err)
+	training_cost.text="\n".join(costs)
+	training_button.disabled=training_picker.selected<0
+	starter_button.disabled=military.starter_claimed
+	starter_button.text="Starter equipment claimed" if military.starter_claimed else "Claim starter equipment (once)"
+
+func claim_training_kit()->void:
+	var err:String=military.claim_starter()
+	military_notice.text="Starter equipment received." if err.is_empty() else err
+	refresh_training()
+
+func train_selected()->void:
+	var i:=training_picker.get_selected_id() if training_picker.selected>=0 else -1
+	var role:String=Military.CLASSES[class_picker.selected]
+	var err:String=military.train(i,role)
+	military_notice.text=residents.profiles[i].name+" trained as "+role+"." if err.is_empty() else err
+	feedback(military_notice.text,err.is_empty())
+	refresh_military_picker();refresh_resident_picker()
 
 func refresh_military_stats()->void:
 	military_stats.text="Soldiers: %d  |  Fallen: %d\nRaid: %d  |  Enemies: %d\nDefeated: %d  |  Next: %.0f s\n%s"%[military.soldiers().size(),residents.profiles.size()-economy.living(),military.raids,military.enemies.size(),military.defeated,military.next_raid,military.message]
@@ -1221,13 +1276,24 @@ func strategy_point(screen:Vector2)->Vector2:
 func military_test()->void:
 	new_world(42);resume();paused=true
 	toggle_military();assert(military_panel.visible)
+	assert(training_picker.get_selected_id()==3)
 	var old_gold:int=construction.gold
-	assert(military.train(3,"Archer")=="")
-	assert(construction.gold==old_gold-12 and residents.profiles[3].role=="Archer")
-	assert(military.train(4,"Swordsman")!="")
-	economy.stock.iron=5
-	assert(military.train(4,"Swordsman")=="")
-	assert(military.train(5,"Spearman")=="")
+	class_picker.select(0);training_button.pressed.emit()
+	assert(residents.profiles[3].role=="Worker" and construction.gold==old_gold)
+	assert("Not enough iron" in military_notice.text)
+	starter_button.pressed.emit()
+	assert(military.starter_claimed and economy.stock.iron==6 and construction.gold==old_gold+40)
+	starter_button.pressed.emit()
+	assert(economy.stock.iron==6 and construction.gold==old_gold+40)
+	for entry in [[3,2],[4,0],[5,1]]:
+		for j in training_picker.item_count:
+			if training_picker.get_item_id(j)==entry[0]:training_picker.select(j)
+		class_picker.select(entry[1]);training_button.pressed.emit()
+		assert(residents.profiles[entry[0]].role==Military.CLASSES[entry[1]])
+	assert(construction.gold==old_gold+40-39 and economy.stock.iron==3)
+	assert(military_picker.item_count==6)
+	assert(military_selection().size()==5)
+	military_picker.select(1);assert(military_selection()==[1]);military_picker.select(0)
 	military.order(military.soldiers(),"Hold",Vector2.ZERO)
 	assert(military.orders.size()==5)
 	assert(military.spawn_raid() and military.enemies.size()==3)
@@ -1252,6 +1318,7 @@ func military_test()->void:
 	for i in data.enemies.size():
 		for k in data.enemies[i]:assert(is_equal_approx(float(restored.enemies[i][k]),float(data.enemies[i][k])))
 	assert(residents.profiles[6].health==0.0)
+	assert(military.starter_claimed and military.claim_starter()!="")
 	assert(military.enemies.size()==3)
 	military.enemies[0].health=1.0
 	military.cooldowns.clear()

@@ -70,7 +70,7 @@ jobs:
           file build/StrongholdArchitect3D.exe
       - uses: actions/upload-artifact@v4
         with:
-          name: Phase 6
+          name: Phase 6 - Hotfix 1
           path: build/
           if-no-files-found: error
           retention-days: 30

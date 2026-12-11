@@ -17,6 +17,8 @@ var defeated:=0
 var elapsed:=0.0
 var message:="First raid in 60 simulated seconds."
 var auto_raids:=true
+var starter_claimed:=false
+const STARTER_KIT={"gold":40,"wood":10,"iron":6,"cloth":4}
 
 func setup(w:Node3D,r:Node3D,e:RefCounted)->void:
 	ground=w;residents=r;economy=e
@@ -27,13 +29,26 @@ func soldiers()->Array:
 		if residents.profiles[i].health>0 and residents.profiles[i].role in ROLES:result.append(i)
 	return result
 
-func train(i:int,role:String)->String:
+func claim_starter()->String:
+	if starter_claimed:return "Starter equipment already claimed."
+	# One-time delivery may temporarily exceed normal production storage.
+	for k in STARTER_KIT:economy.set_amount(k,mini(1000000,economy.amount(k)+STARTER_KIT[k]))
+	starter_claimed=true
+	return ""
+
+func training_error(i:int,role:String)->String:
 	if i<0 or i>=residents.profiles.size() or role not in CLASSES:return "Select a resident and class."
 	var p:Dictionary=residents.profiles[i]
 	if p.health<=0 or p.role=="Ruler":return "Select a living non-ruler resident."
 	if p.role==role:return "Already trained in this class."
 	for k in COSTS[role]:
-		if economy.amount(k)<COSTS[role][k]:return "Not enough "+k+"."
+		if economy.amount(k)<COSTS[role][k]:return "Not enough %s (need %d, have %d)." %[k,COSTS[role][k],economy.amount(k)]
+	return ""
+
+func train(i:int,role:String)->String:
+	var err:=training_error(i,role)
+	if not err.is_empty():return err
+	var p:Dictionary=residents.profiles[i]
 	for k in COSTS[role]:economy.spend(k,COSTS[role][k])
 	p.role=role;p.job="Patrol";p.outfit="Leather armor" if role=="Archer" else "Chainmail"
 	residents.update_model(i);orders.erase(i)
@@ -195,11 +210,12 @@ func tick(dt:float)->void:
 				a.hide();message=person.name+" fell in battle."
 
 func snapshot()->Dictionary:
-	return {"version":1,"enemies":enemies.duplicate(true),"orders":orders.duplicate(true),"cooldowns":cooldowns.duplicate(true),"next_raid":next_raid,"raids":raids,"defeated":defeated,"auto_raids":auto_raids}
+	return {"version":2,"starter_claimed":starter_claimed,"enemies":enemies.duplicate(true),"orders":orders.duplicate(true),"cooldowns":cooldowns.duplicate(true),"next_raid":next_raid,"raids":raids,"defeated":defeated,"auto_raids":auto_raids}
 
 static func valid(d:Variant)->bool:
-	if not d is Dictionary or d.get("version")!=1 or not d.get("enemies") is Array or d.enemies.size()>6 or not d.get("orders") is Dictionary or not d.get("cooldowns") is Dictionary:return false
+	if not d is Dictionary or d.get("version") not in [1,2] or not d.get("enemies") is Array or d.enemies.size()>6 or not d.get("orders") is Dictionary or not d.get("cooldowns") is Dictionary:return false
 	if not d.get("auto_raids") is bool:return false
+	if d.version==2 and not d.get("starter_claimed") is bool:return false
 	for k in ["raids","defeated"]:
 		if not d.get(k) is int or d[k]<0:return false
 	if not number(d.get("next_raid"),0,120):return false
@@ -221,5 +237,6 @@ func restore(d:Dictionary)->void:
 	actors.clear()
 	enemies=d.enemies.duplicate(true);orders=d.orders.duplicate(true);cooldowns=d.cooldowns.duplicate(true)
 	next_raid=d.next_raid;raids=d.raids;defeated=d.defeated;auto_raids=d.auto_raids
+	starter_claimed=d.get("starter_claimed",false)
 	for p in enemies:actors.append(make_enemy(p))
 	message="Military progress restored."
