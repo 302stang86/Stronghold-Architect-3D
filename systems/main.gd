@@ -220,7 +220,14 @@ var current_seed := 42
 var clock_label: Label
 var config := ConfigFile.new()
 var fullscreen := false
+const FIELD_BUILD="Phase 15 • v1.50"
 var high_quality := true
+var graphics_picker:OptionButton
+var shadows_check:CheckButton
+var detail_check:CheckButton
+var diagnostics_dialog:AcceptDialog
+var recorded_fps:=-1.0
+var fps_sample_elapsed:=0.0
 var volume := 0.8
 
 func _ready() -> void:
@@ -290,6 +297,8 @@ func _ready() -> void:
 		call_deferred("economy_test")
 	elif "--military-test" in OS.get_cmdline_user_args():
 		call_deferred("military_test")
+	elif "--field-build-test" in OS.get_cmdline_user_args():
+		call_deferred("field_build_test")
 	elif "--scenario-test" in OS.get_cmdline_user_args():
 		call_deferred("scenario_test")
 	elif "--reliability-test" in OS.get_cmdline_user_args():
@@ -350,7 +359,7 @@ func make_menu() -> void:
 	menu.add_child(v)
 	label(v,"STRONGHOLD",38)
 	label(v,"ARCHITECT 3D",30)
-	label(v,"WINDOWS EDITION  •  v1.20",14)
+	label(v,FIELD_BUILD,14)
 	label(v,"Establish your medieval settlement.",17)
 	label(v,"World seed",16)
 	seed_input=LineEdit.new()
@@ -781,7 +790,7 @@ func refresh_objectives()->void:
 	siege_start_button.visible=scenario.id=="siege" and scenario.step==0 and scenario.result=="active"
 
 func make_settings() -> void:
-	settings_panel=panel_at(450,125,410,470)
+	settings_panel=panel_at(425,60,455,600)
 	var v:=VBoxContainer.new()
 	v.add_theme_constant_override("separation",12)
 	settings_panel.add_child(v)
@@ -791,16 +800,18 @@ func make_settings() -> void:
 	f.button_pressed=fullscreen
 	f.toggled.connect(func(value): fullscreen=value; apply_settings())
 	v.add_child(f)
-	var quality:=CheckButton.new()
-	quality.text="Dynamic shadows"
-	quality.button_pressed=high_quality
-	quality.toggled.connect(func(value): high_quality=value; apply_settings())
-	v.add_child(quality)
-	var details:=CheckButton.new()
-	details.text="Detailed surfaces and atmosphere"
-	details.button_pressed=enhanced_detail
-	details.toggled.connect(func(value):enhanced_detail=value;apply_settings())
-	v.add_child(details)
+	label(v,"Graphics preset",15)
+	graphics_picker=choice(v,["Performance","Balanced","High detail","Custom"])
+	graphics_picker.set_item_disabled(3,true)
+	graphics_picker.item_selected.connect(apply_graphics_preset)
+	shadows_check=CheckButton.new()
+	shadows_check.text="Dynamic shadows"
+	shadows_check.toggled.connect(func(value):high_quality=value;apply_settings())
+	v.add_child(shadows_check)
+	detail_check=CheckButton.new()
+	detail_check.text="Detailed surfaces and atmosphere"
+	detail_check.toggled.connect(func(value):enhanced_detail=value;apply_settings())
+	v.add_child(detail_check)
 	label(v,"Master volume",16)
 	var slider:=HSlider.new()
 	slider.min_value=0
@@ -810,11 +821,55 @@ func make_settings() -> void:
 	slider.value_changed.connect(func(value): volume=value; apply_settings())
 	v.add_child(slider)
 	button(v,"Customize controls",open_controls_settings)
+	button(v,"Field test information",open_diagnostics)
+	diagnostics_dialog=AcceptDialog.new()
+	diagnostics_dialog.title="Field test information"
+	diagnostics_dialog.min_size=Vector2i(490,295)
+	diagnostics_dialog.add_button("Copy report",true,"copy")
+	diagnostics_dialog.custom_action.connect(func(action):
+		if action=="copy" and DisplayServer.get_name()!="headless":
+			DisplayServer.clipboard_set(diagnostics_dialog.dialog_text))
+	add_child(diagnostics_dialog)
 	button(v,"Back",func(): settings_panel.hide(); menu.show())
 	settings_panel.hide()
 
+func apply_graphics_preset(index:int)->void:
+	if index<0 or index>2:return
+	high_quality=index==2
+	enhanced_detail=index>=1
+	apply_settings()
+
+func show_graphics_preferences()->void:
+	if not is_instance_valid(graphics_picker):return
+	var setting:=2 if high_quality and enhanced_detail else 3 if high_quality else 1 if enhanced_detail else 0
+	graphics_picker.select(setting)
+	shadows_check.set_pressed_no_signal(high_quality)
+	detail_check.set_pressed_no_signal(enhanced_detail)
+
+func diagnostic_text()->String:
+	var fps:="No gameplay sample" if recorded_fps<0.0 else "%.0f FPS (last gameplay sample)"%recorded_fps
+	var mode:String=scenario.title() if scenario!=null else "Sandbox"
+	var population:int=economy.living() if economy!=null else 0
+	var driver:=RenderingServer.get_video_adapter_api_version()
+	if driver.is_empty():driver="Unavailable"
+	var viewport_size:=get_viewport().get_visible_rect().size
+	return "\n".join([
+		"Stronghold Architect 3D "+FIELD_BUILD,
+		"Platform: "+OS.get_name(),
+		"Graphics: "+driver,
+		"Viewport: %d × %d"%[viewport_size.x,viewport_size.y],
+		"Shadows: %s | Surface detail: %s"%["On" if high_quality else "Off","On" if enhanced_detail else "Off"],
+		"Seed: %d | Mode: %s | Residents: %d"%[current_seed,mode,population],
+		"Frame rate: "+fps
+	])
+
+func open_diagnostics()->void:
+	diagnostics_dialog.dialog_text=diagnostic_text()
+	diagnostics_dialog.popup_centered(Vector2i(490,295))
+
 func apply_settings() -> void:
 	sun.shadow_enabled=high_quality
+	show_graphics_preferences()
 	Visuals.set_detail(enhanced_detail)
 	update_world_light(true)
 	if DisplayServer.get_name()!="headless":
@@ -1223,6 +1278,11 @@ func _unhandled_input(event: InputEvent) -> void:
 				feedback("Select a resident, then press %s to take control and attack."%direct_key,false)
 
 func _process(delta: float) -> void:
+	if running and not paused and not saves_overlay.visible:
+		fps_sample_elapsed+=delta
+		if fps_sample_elapsed>=2.0:
+			fps_sample_elapsed=0.0
+			recorded_fps=Engine.get_frames_per_second()
 	if saves_overlay.visible:return
 	update_world_light()
 	refresh_placement_marker()
@@ -3371,4 +3431,32 @@ func scenario_test()->void:
 	for suffix in ["",".bak",".tmp",".bak.tmp"]:DirAccess.remove_absolute(path+suffix)
 	DirAccess.remove_absolute(scenario_record_path)
 	print("SCENARIOS_PASS")
+	get_tree().quit()
+
+func field_build_test()->void:
+	new_world(42)
+	resume()
+	var original_shadows:=high_quality
+	var original_detail:=enhanced_detail
+	# Drive the graphics selector without saving the test preferences to disk.
+	high_quality=false
+	enhanced_detail=false
+	show_graphics_preferences()
+	assert(graphics_picker.selected==0 and not shadows_check.button_pressed and not detail_check.button_pressed)
+	high_quality=false
+	enhanced_detail=true
+	show_graphics_preferences()
+	assert(graphics_picker.selected==1 and detail_check.button_pressed)
+	high_quality=true
+	enhanced_detail=true
+	show_graphics_preferences()
+	assert(graphics_picker.selected==2 and shadows_check.button_pressed)
+	setup_scenario("siege",1)
+	var report:=diagnostic_text()
+	assert(report.contains("Phase 15") and report.contains("Hold the Keep") and report.contains("Seed: 42"))
+	assert(report.contains("Shadows: On | Surface detail: On"))
+	high_quality=original_shadows
+	enhanced_detail=original_detail
+	show_graphics_preferences()
+	print("FIELD_BUILD_PASS")
 	get_tree().quit()

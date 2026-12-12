@@ -108,3 +108,8 @@ The site panel lists workers' current activity, including blocked routes, unavai
 
 ## Phase 12 — Scenarios and Windows edition
 Choose Scenarios from the main menu. First Settlement teaches housing, construction, and troop training. Hold the Keep starts a siege on command. The Lost Cache requires banking the final guardian chest. Beyond the Walls requires an alliance, an outpost, and a delivered trade. Difficulty changes the siege force, dungeon tier, or starting funds where applicable. Scenario progress is saved with the settlement. The Windows ZIP contains the game executable and a quick-start guide.
+
+## Phases 13–15 — Field-test build
+Phase 13 adds Shift sprint, stamina meters, and nearby interactions in direct control. The Character defaults are now Q/R to rotate and E to interact, matching dungeon interaction.
+Phase 14 adds local scenario completion and best-difficulty records. Every scenario remains playable independently.
+Phase 15 adds Performance, Balanced, and High detail presets plus a copyable field-test report. The Windows ZIP includes START-HERE.txt and FIELD-TEST.txt.
