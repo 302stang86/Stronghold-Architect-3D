@@ -217,16 +217,23 @@ func role_matches(p:Dictionary,role:String)->bool:
 	if role=="Gatherer":return p.role in ["Gatherer","Miner","Lumberjack"]
 	return p.role==role
 
+func assigned_site(idx:int)->int:
+	if idx<0 or idx>=sites.size():return -1
+	var site:Dictionary=sites[idx]
+	if not site.complete or site.kind not in ["Mining camp","Lumber camp"]:return idx
+	var best:=-1
+	var distance:=INF
+	for n in sites.size():
+		var kind:String=sites[n].kind
+		var matches:bool=kind=="wood" if site.kind=="Lumber camp" else kind in ["stone","ore","gold_ore","silver_ore","copper_ore","clay"]
+		if matches and site.pos.distance_to(sites[n].pos)<distance:
+			best=n
+			distance=site.pos.distance_to(sites[n].pos)
+	return best
+
 func assign_count(idx:int,count:int,role:String)->int:
-	if idx<0 or idx>=sites.size():return 0
-	if sites[idx].complete and sites[idx].kind in ["Mining camp","Lumber camp"]:
-		var best:=-1;var distance:=INF
-		for n in sites.size():
-			var k:String=sites[n].kind
-			var match_kind:bool=k=="wood" if sites[idx].kind=="Lumber camp" else k in ["stone","ore","gold_ore","silver_ore","copper_ore","clay"]
-			if match_kind and sites[idx].pos.distance_to(sites[n].pos)<distance:best=n;distance=sites[idx].pos.distance_to(sites[n].pos)
-		if best<0:return 0
-		idx=best
+	idx=assigned_site(idx)
+	if idx<0:return 0
 
 	var current:Array=[]
 	for i in jobs:
@@ -247,8 +254,9 @@ func assign_one(i:int,idx:int)->bool:
 	if i<0 or i>=residents.profiles.size() or idx<0 or idx>=sites.size():return false
 	var p:Dictionary=residents.profiles[i]
 	if residents.away.has(i) or p.health<=0 or jobs.get(i,{}).get("cargo",0)>0 or jobs.get(i,{}).get("kind")=="train":return false
+	idx=assigned_site(idx)
+	if idx<0:return false
 	var s:Dictionary=sites[idx]
-	if s.complete and s.kind in ["Mining camp","Lumber camp"]:return false
 	var role:=required_role(s)
 	if not role_matches(p,role):return false
 	var count:=0
@@ -280,6 +288,13 @@ func storage_for(k:String,from:Vector2=Vector2.ZERO)->int:
 		if s.kind==kind and s.complete and not s.get("destroyed",false) and from.distance_to(s.pos)<dist:
 			nearest=i;dist=from.distance_to(s.pos)
 	return nearest
+
+func inbound_resources()->Dictionary:
+	var totals:Dictionary={}
+	for job in jobs.values():
+		if job.stage=="deliver" and job.cargo>0:
+			totals[job.resource]=int(totals.get(job.resource,0))+job.cargo
+	return totals
 
 func capacity_for(k:String)->int:
 	var kind: String="Granary" if k in ["food","grain","fish"] else "Treasury" if k in ["gold","gold_ore","silver","silver_ore"] else "Stockpile"
@@ -397,6 +412,7 @@ func job_status(i:int)->String:
 		if economy.amount(job.resource)>=capacity_for(job.resource):return "%s storage full"%job.resource.capitalize()
 		if route_blocked(i):return "Route to storage blocked"
 		return "Delivering %d %s"%[job.cargo,job.resource]
+	if site.get("work_paused",false):return "Site work paused"
 	if route_blocked(i):return "Route blocked"
 	if job.kind=="train":
 		if site.queue.is_empty() or site.queue[0]!=i:return "Waiting in training queue"
@@ -444,7 +460,7 @@ func staff_construction()->void:
 	var candidates:Array=[]
 	for i in sites.size():
 		var site:Dictionary=sites[i]
-		if (not site.complete or site.get("repair",false)) and not site.get("manual_staffing",false):
+		if (not site.complete or site.get("repair",false)) and not site.get("manual_staffing",false) and not site.get("work_paused",false):
 			candidates.append(i)
 	candidates.sort_custom(func(a,b):return sites[a].get("priority",1)>sites[b].get("priority",1))
 	for index in candidates:
@@ -496,6 +512,7 @@ func tick(dt:float)->void:
 		if i==residents.controlled or residents.profiles[i].job=="Rest" or residents.profiles[i].job=="Hold":continue
 		var j:Dictionary=jobs[i]
 		var s:Dictionary=sites[j.site]
+		if s.get("work_paused",false) and j.stage!="deliver":continue
 		if s.get("destroyed",false) and not s.get("repair",false) and j.stage!="deliver":continue
 		if j.kind=="train":
 			if not approach(i,work_point(s),dt):continue
@@ -598,7 +615,7 @@ static func valid(d:Variant)->bool:
 			if not military_number(s.get("health"),0,300) or not s.get("destroyed") is bool or not s.get("repair") is bool or not s.get("native") is String or not military_number(s.get("siege_cd"),0,10):return false
 		if s.has("rally") and (s.kind!="Barracks" or not valid_destination(s.rally)):return false
 		if not s.get("priority",1) is int or s.get("priority",1) not in [0,1,2]:return false
-		if not s.get("manual_staffing",false) is bool:return false
+		if not s.get("manual_staffing",false) is bool or not s.get("work_paused",false) is bool:return false
 		for i in s.queue:
 			if not i is int or i<0 or i>=75:return false
 	for i in d.jobs:

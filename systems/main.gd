@@ -87,6 +87,7 @@ var site_actions:HBoxContainer
 var site_assign:Button
 var site_train:Button
 var site_repair:Button
+var site_pause:Button
 var site_idx:=-1
 var template_mode:=false
 var resource_bar:Label
@@ -2051,10 +2052,19 @@ func toggle_economy()->void:
 		refresh_economy()
 
 func refresh_economy()->void:
-	var lines:Array[String]=["Population: %d / %d"%[economy.living(),economy.housing()],"Morale: %.0f%%  |  Cycle: %d"%[economy.morale(),economy.cycles],"Storage per resource: %d"%economy.capacity(),""]
+	var lines:Array[String]=["Population: %d / %d"%[economy.living(),economy.housing()],"Morale: %.0f%%  |  Cycle: %d"%[economy.morale(),economy.cycles],"Stock / capacity • being carried" if economy.physical else "Storage per resource: %d"%economy.capacity(),""]
+	var inbound:Dictionary=gameplay.inbound_resources() if is_instance_valid(gameplay) else {}
 	for k in ["wood","stone","gold","food","grain","ore","iron","cloth","leather","tools","research","gold_ore","silver_ore","copper_ore","silver","copper","clay","fish"]:
 		var change:int=economy.report.get(k,0)
-		lines.append("%s: %d  (%+d)"%[k.capitalize(),economy.amount(k),change])
+		if economy.physical:
+			var capacity:int=gameplay.capacity_for(k)
+			var label_text:="%s: %d / %d"%[k.capitalize(),economy.amount(k),capacity]
+			if inbound.has(k):label_text+=" • %d inbound"%inbound[k]
+			if capacity==0:label_text+=" • no storage"
+			elif economy.amount(k)>=capacity:label_text+=" • full"
+			lines.append(label_text)
+		else:
+			lines.append("%s: %d  (%+d)"%[k.capitalize(),economy.amount(k),change])
 	lines.append("Next cycle: %.0f s"%(Economy.INTERVAL-economy.elapsed))
 	economy_stats.text="\n".join(lines)
 
@@ -2351,6 +2361,12 @@ func make_gameplay()->void:
 	site_repair=button(v,"Repair / rebuild",func():
 		var err:String=gameplay.repair_site(site_idx)
 		gameplay_notice.text="Repair queued; builders assigned." if err.is_empty() else err)
+	site_pause=button(v,"Pause site work",func():
+		var index:int=gameplay.assigned_site(site_idx)
+		if index<0:return
+		var site:Dictionary=gameplay.sites[index]
+		site.work_paused=not site.get("work_paused",false)
+		refresh_site())
 	site_train=button(v,"Queue training",func():
 		var err:String=gameplay.queue_training(site_idx,site_troop.get_item_text(site_troop.selected),int(site_count.value))
 		gameplay_notice.text="Training queued." if err.is_empty() else err)
@@ -2370,7 +2386,7 @@ func open_templates()->void:
 	barracks_rally.hide()
 	clear_barracks_rally.hide()
 	template_category.show();template_picker.show();template_rotation.show();template_place.show()
-	site_crop.hide();site_troop.hide();site_assign.hide();site_train.hide();site_repair.hide();site_count.hide()
+	site_crop.hide();site_troop.hide();site_assign.hide();site_train.hide();site_repair.hide();site_count.hide();site_pause.hide()
 	refresh_template();gameplay_notice.text="Select a structure, then place its blueprint."
 
 func filter_build_templates()->void:
@@ -2443,12 +2459,20 @@ func refresh_site()->void:
 	var s:Dictionary=gameplay.sites[site_idx]
 	gameplay_title.text=gameplay.site_name(s)
 	var count:=0;var cargo:=0
+	var assigned_index:int=gameplay.assigned_site(site_idx)
 	for j in gameplay.jobs.values():
-		if j.site==site_idx:count+=1;cargo+=j.cargo
+		if j.site==assigned_index:count+=1;cargo+=j.cargo
 	var detail:="Assigned: %d  |  In transit: %d"%[count,cargo]
+	site_pause.visible=assigned_index>=0 and (not gameplay.required_role(s).is_empty() or s.kind=="Barracks")
+	if site_pause.visible:
+		var paused_site:bool=gameplay.sites[assigned_index].get("work_paused",false)
+		site_pause.text="Resume site work" if paused_site else "Pause site work"
+		if paused_site:detail+="\nWork paused • crews stay assigned"
+	if assigned_index>=0 and assigned_index!=site_idx:
+		detail+="\nLinked deposit: "+gameplay.site_name(gameplay.sites[assigned_index])
 	var worker_lines:=0
 	for id in gameplay.jobs:
-		if gameplay.jobs[id].site!=site_idx or id>=residents.profiles.size():continue
+		if gameplay.jobs[id].site!=assigned_index or id>=residents.profiles.size():continue
 		if worker_lines>=5:
 			detail+="\n… more assigned"
 			break
