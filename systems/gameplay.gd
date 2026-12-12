@@ -1,5 +1,8 @@
 extends Node3D
 # World sites and work orders. Stable integer site IDs and resident indices are saved.
+const ARRIVAL_DISTANCE=1.5
+const BLOCKED_ORDER_SECONDS=12.0
+const TRAIN_SECONDS=15.0
 const TEMPLATES={"House":[25,10,30,2],"Barracks":[35,25,40,3],"Farmland":[15,0,20,2],"Stockpile":[20,5,20,2],"Granary":[20,10,25,2],"Treasury":[25,20,30,2],"Smelter":[25,20,30,2],"Blacksmith":[25,20,30,2],"Kitchen":[20,10,25,2],"Library":[25,15,30,2],"Mining camp":[15,5,20,2],"Lumber camp":[15,5,20,2],"Wall section":[5,18,20,2],"Watchtower":[10,25,30,2],"Gatehouse":[20,30,40,3],"Keep":[40,60,60,4],"Battering ram":[30,5,30,2],"Catapult":[45,10,40,3],"Trebuchet":[65,20,50,3]}
 const SIEGE={"Battering ram":[5.0,32.0,3.0],"Catapult":[30.0,26.0,4.0],"Trebuchet":[45.0,38.0,6.0]}
 const STRUCTURE_HP={"Wall section":180.0,"Watchtower":220.0,"Gatehouse":180.0,"Keep":300.0,"Barracks":160.0}
@@ -21,6 +24,8 @@ var message:="Select a building or resource to assign residents."
 var selected_ids:Array=[]
 var move_orders:Dictionary={}
 var move_queue:Dictionary={}
+var travel_delay:Dictionary={}
+var travel_goal:Dictionary={}
 var auto_builders:=true
 var staffing_timer:=0.0
 var rng:=RandomNumberGenerator.new()
@@ -250,7 +255,7 @@ func assign_one(i:int,idx:int)->bool:
 	for j in jobs.values():
 		if j.site==idx:count+=1
 	if count>=(TEMPLATES[s.kind][3] if not s.complete else 6) and jobs.get(i,{}).get("site",-1)!=idx:return false
-	jobs[i]={"site":idx,"kind":"work","stage":"travel","timer":0.0,"cargo":0,"resource":"","dest":-1};move_orders.erase(i);move_queue.erase(i);residents.profiles[i].job="Work";paths.erase(i)
+	jobs[i]={"site":idx,"kind":"work","stage":"travel","timer":0.0,"cargo":0,"resource":"","dest":-1};move_orders.erase(i);move_queue.erase(i);residents.profiles[i].job="Work";clear_travel(i)
 	return true
 
 func required_role(s:Dictionary)->String:
@@ -293,6 +298,13 @@ func housing()->int:
 			elif str(s.get("native","")).is_empty() and not s.get("destroyed",false):cap+=6
 	return mini(75,cap)
 
+func navigable_at(point:Vector2)->bool:
+	var bound:float=float(ground.get("map_size"))/2.0-2.0 if ground.get("map_size")!=null else 126.0
+	if absf(point.x)>bound or absf(point.y)>bound or not military.dry(point):return false
+	var query:=PhysicsPointQueryParameters3D.new()
+	query.position=Vector3(point.x,ground.height(point.x,point.y)+.8,point.y)
+	return get_world_3d().direct_space_state.intersect_point(query,1).is_empty()
+
 func route(i:int,start:Vector2,dest:Vector2)->Array:
 	var grid:=AStarGrid2D.new()
 	var st:=Vector2i(roundi(start.x/2),roundi(start.y/2))
@@ -314,14 +326,19 @@ func route(i:int,start:Vector2,dest:Vector2)->Array:
 				blocked=not space.intersect_point(query,1).is_empty()
 			if blocked:grid.set_point_solid(Vector2i(x,z))
 	grid.set_point_solid(st,false);grid.set_point_solid(en,false)
-	var points:Array=Array(grid.get_point_path(st,en))
+	var points:Array=Array(grid.get_point_path(st,en,true))
 	if not points.is_empty():points.pop_front()
 	return points
 
 func approach(i:int,dest:Vector2,dt:float)->bool:
 	var actor:Node3D=residents.actors[i]
 	var pos:=Vector2(actor.position.x,actor.position.z)
-	if pos.distance_to(dest)<1.5:paths.erase(i);return true
+	if travel_goal.get(i,Vector2.INF)!=dest:
+		travel_goal[i]=dest
+		travel_delay.erase(i)
+	if pos.distance_to(dest)<=ARRIVAL_DISTANCE:
+		clear_travel(i)
+		return true
 	var step:=minf(dt*3.6,pos.distance_to(dest))
 	var cached:Dictionary=paths.get(i,{})
 	if cached.get("dest",Vector2.INF)!=dest:
@@ -331,25 +348,69 @@ func approach(i:int,dest:Vector2,dt:float)->bool:
 	var waypoint:Vector2=points[0] if not points.is_empty() else dest
 	var dir:=pos.direction_to(waypoint)
 	step=minf(step,pos.distance_to(waypoint))
-	if step<.01:return false
+	if step<.001:return false
 	for a in [0.0,.55,-.55,1.1,-1.1,1.57,-1.57]:
 		if residents.move_actor(i,dir.rotated(a),step):
 			residents.animate(i,true)
-			if a==0.0:retry.erase(i)
-			else:retry[i]=float(retry.get(i,0.0))+dt
+			if a==0.0:
+				retry.erase(i)
+				travel_delay[i]=maxf(0.0,float(travel_delay.get(i,0.0))-dt)
+			else:
+				retry[i]=float(retry.get(i,0.0))+dt
+				travel_delay[i]=float(travel_delay.get(i,0.0))+dt
 			if float(retry.get(i,0.0))>3:paths.erase(i);retry.erase(i)
 			return false
+	travel_delay[i]=float(travel_delay.get(i,0.0))+dt
 	retry[i]=float(retry.get(i,0.0))+dt
 	if retry[i]>2:paths.erase(i);retry.erase(i)
 	return false
 
+func clear_travel(i:int)->void:
+	paths.erase(i)
+	retry.erase(i)
+	travel_delay.erase(i)
+	travel_goal.erase(i)
+
+func route_blocked(i:int,seconds:float=4.0)->bool:
+	return float(travel_delay.get(i,0.0))>=seconds
+
+func dispatch_blocked_order(i:int)->void:
+	message="%s could not reach the waypoint."%residents.profiles[i].name
+	clear_travel(i)
+
+func available_trainees()->Array:
+	var candidates:Array=[]
+	for i in residents.profiles.size():
+		var profile:Dictionary=residents.profiles[i]
+		if i!=residents.controlled and not residents.away.has(i) and profile.health>0 and profile.role!="Ruler" and profile.role not in MILITARY and not jobs.has(i) and not move_orders.has(i):
+			candidates.append(i)
+	return candidates
+
+func job_status(i:int)->String:
+	if not jobs.has(i):return ""
+	var job:Dictionary=jobs[i]
+	var site:Dictionary=sites[job.site]
+	if i==residents.controlled:return "Paused during direct control"
+	if residents.profiles[i].job in ["Rest","Hold"]:return "Assignment paused"
+	if job.stage=="deliver":
+		if capacity_for(job.resource)<=0:return "Waiting for %s storage"%job.resource
+		if economy.amount(job.resource)>=capacity_for(job.resource):return "%s storage full"%job.resource.capitalize()
+		if route_blocked(i):return "Route to storage blocked"
+		return "Delivering %d %s"%[job.cargo,job.resource]
+	if route_blocked(i):return "Route blocked"
+	if job.kind=="train":
+		if site.queue.is_empty() or site.queue[0]!=i:return "Waiting in training queue"
+		if job.timer<=0.0:return "Heading to barracks"
+		return "%s in training · %d s left"%[job.resource,ceili(TRAIN_SECONDS-float(job.timer))]
+	if site.get("destroyed",false) and not site.get("repair",false):return "Work site destroyed"
+	var actor:Node3D=residents.actors[i]
+	var position:=Vector2(actor.position.x,actor.position.z)
+	return "Working" if position.distance_to(work_point(site))<=ARRIVAL_DISTANCE else "Traveling to site"
+
 func queue_training(idx:int,role:String,count:int)->String:
 	if idx<0 or idx>=sites.size() or sites[idx].kind!="Barracks" or not sites[idx].complete or sites[idx].get("destroyed",false):return "Build a completed barracks first."
 	if role not in military.CLASSES or count<1 or count>10:return "Choose a troop type and quantity."
-	var candidates:Array=[]
-	for i in residents.profiles.size():
-		var p:Dictionary=residents.profiles[i]
-		if not residents.away.has(i) and p.health>0 and p.role!="Ruler" and p.role not in MILITARY and not jobs.has(i):candidates.append(i)
+	var candidates:=available_trainees()
 	if candidates.size()<count:return "Need %d unassigned civilians. Release them from work first."%count
 	for k in military.COSTS[role]:
 		if economy.amount(k)<military.COSTS[role][k]*count:return "Not enough "+k+"."
@@ -362,7 +423,13 @@ func queue_training(idx:int,role:String,count:int)->String:
 
 func work_point(s:Dictionary)->Vector2:
 	if not str(s.get("native","")).is_empty():return native_approach(s,Vector2(0,16),2.0)
-	if s.complete and s.kind not in ["Farmland","Stockpile","Granary","Treasury"] and not RESOURCES.has(s.kind):return s.pos+Vector2(0,4).rotated(-float(s.rotation)*PI/2)
+	if s.complete and s.kind not in ["Farmland","Stockpile","Granary","Treasury"] and not RESOURCES.has(s.kind):
+		var entrance:Vector2=s.pos+Vector2(0,4).rotated(-float(s.rotation)*PI/2)
+		if s.kind=="Barracks" and not navigable_at(entrance):
+			for quarter in [1,3,2]:
+				var alternate:Vector2=s.pos+Vector2(0,4.4).rotated(-float(s.rotation+quarter)*PI/2)
+				if navigable_at(alternate):return alternate
+		return entrance
 	return s.pos
 
 func idle_workers()->Array:
@@ -396,7 +463,11 @@ func tick(dt:float)->void:
 			move_orders.erase(i)
 			move_queue.erase(i)
 			continue
-		if i!=residents.controlled and approach(i,move_orders[i],dt):
+		if i==residents.controlled:continue
+		var arrived:=approach(i,move_orders[i],dt)
+		var blocked:=route_blocked(i,BLOCKED_ORDER_SECONDS)
+		if blocked:dispatch_blocked_order(i)
+		if arrived or blocked:
 			var pending:Array=move_queue.get(i,[])
 			if pending.is_empty():
 				move_orders.erase(i)
@@ -430,7 +501,7 @@ func tick(dt:float)->void:
 			if not approach(i,work_point(s),dt):continue
 			if s.queue.is_empty() or s.queue[0]!=i:continue
 			j.timer+=dt
-			if j.timer>=15:
+			if j.timer>=TRAIN_SECONDS:
 				military.finish_training(i,j.resource);s.queue.pop_front();jobs.erase(i);message="Troop training completed."
 				if s.has("rally"):
 					military.order([i],"Rally",s.rally)

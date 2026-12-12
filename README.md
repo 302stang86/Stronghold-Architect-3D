@@ -100,3 +100,8 @@ Idle workers cycles through residents with no active work order. Automatic build
 The settlement and map editor use procedural masonry, timber, roof tiles, and terrain materials. Coastal and river water have moving surface detail. Buildings have pitched roofs and facade details, and residents use work poses for tasks. The settlement clock drives daylight, dusk, and night. Dungeons use their local lighting.
 
 Generated forests use instanced rendering. Resident geometry and materials are reused, and the graphics menu provides separate switches for dynamic shadows and detailed surfaces and atmosphere. Existing settlement saves and map files load into the updated presentation.
+
+## Phase 11 — Playability and reliability
+Open **Saved settlements** from the main menu or **Saves** in-game. The original save is Slot 1. Saving or loading a manual slot makes it the target for the quick-save key. The separate Autosave entry updates every 90 seconds of unpaused settlement play when enabled. If a primary is damaged, the load screen shows when a backup can be recovered. Existing saves stay compatible.
+
+The site panel lists workers' current activity, including blocked routes, unavailable storage and training time. Barracks show eligible recruits and can use an alternative approach when the preferred entrance is obstructed. Move and attack-move use the same arrival distance as physical navigation. A waypoint that remains obstructed reports the problem and advances the queue.

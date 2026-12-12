@@ -179,7 +179,16 @@ var distance := 72.0
 var seed_input: LineEdit
 var status: Label
 var hud_status: Label
-var load_button: Button
+var manual_save_paths:Array[String]=[SAVE,"user://settlement-slot-2.cfg","user://settlement-slot-3.cfg"]
+var autosave_path:="user://settlement-autosave.cfg"
+const AUTOSAVE_INTERVAL=90.0
+var saves_overlay:Control
+var save_slot_picker:OptionButton
+var save_slot_info:Label
+var slot_save_button:Button
+var slot_load_button:Button
+var autosave_enabled:=true
+var autosave_elapsed:=0.0
 var save_path := SAVE
 var running := false
 var paused := false
@@ -196,6 +205,9 @@ func _ready() -> void:
 	config.load(SETTINGS)
 	controls_config.load_config(config)
 	mouse_sensitivity=clampf(float(config.get_value("controls","mouse_sensitivity",.008)),.002,.02)
+	var previous_slot:int=clampi(int(config.get_value("saves","manual_slot",0)),0,2)
+	save_path=manual_save_paths[previous_slot]
+	autosave_enabled=config.get_value("saves","autosave_enabled",true)
 	fullscreen=config.get_value("display","fullscreen",false)
 	high_quality=config.get_value("display","shadows",true)
 	enhanced_detail=config.get_value("display","enhanced_detail",true)
@@ -230,6 +242,7 @@ func _ready() -> void:
 	make_gameplay()
 	make_dungeons()
 	make_kingdom()
+	make_saves_panel()
 	selection_box=ColorRect.new();selection_box.color=Color(.5,.85,.4,.22);selection_box.mouse_filter=Control.MOUSE_FILTER_IGNORE;ui.add_child(selection_box);selection_box.hide()
 	# Older regression tests still exercise historical lower-level subsystems.
 	legacy_test=Array(OS.get_cmdline_user_args()).any(func(a):return a in ["--smoke-test","--persistence-write","--persistence-read","--map-test","--construction-test","--resident-test","--economy-test","--military-test"])
@@ -253,6 +266,8 @@ func _ready() -> void:
 		call_deferred("economy_test")
 	elif "--military-test" in OS.get_cmdline_user_args():
 		call_deferred("military_test")
+	elif "--reliability-test" in OS.get_cmdline_user_args():
+		call_deferred("reliability_test")
 	elif "--visual-test" in OS.get_cmdline_user_args():
 		call_deferred("visual_test")
 	elif "--orders-test" in OS.get_cmdline_user_args():
@@ -309,7 +324,7 @@ func make_menu() -> void:
 	menu.add_child(v)
 	label(v,"STRONGHOLD",38)
 	label(v,"ARCHITECT 3D",30)
-	label(v,"VISUAL UPDATE  •  v1.00",14)
+	label(v,"PLAYABILITY UPDATE  •  v1.10",14)
 	label(v,"Establish your medieval settlement.",17)
 	label(v,"World seed",16)
 	seed_input=LineEdit.new()
@@ -320,12 +335,96 @@ func make_menu() -> void:
 	difficulty_picker=choice(v,Gameplay.DIFFICULTIES);difficulty_picker.select(1)
 	button(v,"New settlement",start_from_seed)
 	button(v,"Resume current settlement",resume)
-	load_button=button(v,"Load saved settlement",load_game)
+	button(v,"Saved settlements",open_saves_panel)
 	button(v,"Map editor",open_editor)
 	button(v,"Settings",open_settings)
 	button(v,"Exit game",func(): get_tree().quit())
 	status=label(v,"Offline • Native Godot",14)
 	status.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+
+func make_saves_panel()->void:
+	var overlay:=ColorRect.new()
+	overlay.color=Color(0.03,0.04,0.03,0.65)
+	overlay.mouse_filter=Control.MOUSE_FILTER_STOP
+	ui.add_child(overlay)
+	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	saves_overlay=overlay
+	var panel:=panel_at(420,150,440,360)
+	panel.reparent(overlay,false)
+	var v:=VBoxContainer.new()
+	v.add_theme_constant_override("separation",9)
+	panel.add_child(v)
+	label(v,"Saved settlements",24)
+	save_slot_picker=choice(v,["Slot 1","Slot 2","Slot 3","Autosave"])
+	save_slot_picker.item_selected.connect(func(_index):refresh_save_slot())
+	save_slot_info=label(v,"",15)
+	save_slot_info.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	save_slot_info.custom_minimum_size.y=66
+	var actions:=HBoxContainer.new()
+	v.add_child(actions)
+	slot_save_button=button(actions,"Save settlement",save_selected_slot)
+	slot_load_button=button(actions,"Load settlement",load_selected_slot)
+	var autosave:=CheckButton.new()
+	autosave.text="Autosave every 90 seconds of play"
+	autosave.set_pressed_no_signal(autosave_enabled)
+	autosave.toggled.connect(func(enabled):
+		autosave_enabled=enabled
+		autosave_elapsed=0.0
+		config.set_value("saves","autosave_enabled",enabled)
+		config.save(SETTINGS))
+	v.add_child(autosave)
+	button(v,"Close",func():saves_overlay.hide())
+	saves_overlay.hide()
+
+func open_saves_panel()->void:
+	var slot:=manual_save_paths.find(save_path)
+	save_slot_picker.select(maxi(0,slot))
+	saves_overlay.show()
+	refresh_save_slot()
+
+func slot_path()->String:
+	var index:=save_slot_picker.selected
+	return autosave_path if index==manual_save_paths.size() else manual_save_paths[index]
+
+func refresh_save_slot()->void:
+	var path:=slot_path()
+	for index in manual_save_paths.size():
+		var suffix:=" • Quick-save target" if manual_save_paths[index]==save_path else ""
+		save_slot_picker.set_item_text(index,"Slot %d%s"%[index+1,suffix])
+	var save:=ConfigFile.new()
+	var valid:=read_valid(save,path) if FileAccess.file_exists(path) else false
+	var backup:=false
+	if not valid and FileAccess.file_exists(path+".bak"):
+		save=ConfigFile.new()
+		backup=read_valid(save,path+".bak")
+	slot_load_button.disabled=not valid and not backup
+	slot_save_button.disabled=not running or path==autosave_path
+	if valid or backup:
+		var day:=int(float(save.get_value("settlement","day_seconds"))/600.0)+1
+		save_slot_info.text="Seed %d • Day %d"%[save.get_value("settlement","seed"),day]
+		if backup:save_slot_info.text+="\nBackup available. Loading recovers this save."
+	else:
+		save_slot_info.text="Save is damaged." if FileAccess.file_exists(path) or FileAccess.file_exists(path+".bak") else "Empty slot."
+	if path==autosave_path:
+		save_slot_info.text+="\nAutosaves are stored separately from manual slots."
+
+func use_manual_slot(path:String)->void:
+	var index:=manual_save_paths.find(path)
+	if index>=0:
+		save_path=path
+		config.set_value("saves","manual_slot",index)
+		config.save(SETTINGS)
+
+func save_selected_slot()->void:
+	if not running or slot_path()==autosave_path:return
+	use_manual_slot(slot_path())
+	if save_game():save_slot_info.text+="\nSaved to the active slot."
+
+func load_selected_slot()->void:
+	var path:=slot_path()
+	if slot_load_button.disabled:return
+	if path!=autosave_path:use_manual_slot(path)
+	load_game(path)
 
 func make_hud() -> void:
 	hud=Control.new()
@@ -348,7 +447,7 @@ func make_hud() -> void:
 	hud_pause=button(row,"Pause",func(): paused=not paused)
 	for s in [1,2,3]:
 		hud_speed.append(button(row,"%d×"%s,func(): speed=s;paused=false))
-	button(row,"Save",save_game)
+	button(row,"Saves",open_saves_panel)
 	button(row,"Menu",show_menu)
 
 	var map_panel:=panel_at(14,544,255,164)
@@ -440,7 +539,7 @@ func stop_selected()->void:
 	for id in gameplay.selected_ids:
 		gameplay.move_orders.erase(id)
 		gameplay.move_queue.erase(id)
-		gameplay.paths.erase(id)
+		gameplay.clear_travel(id)
 	feedback("Stopped movement and cleared queued waypoints.",true)
 
 func order_hud_soldiers(kind:String)->void:
@@ -555,6 +654,7 @@ func open_settings() -> void:
 	settings_panel.show()
 
 func new_world(value: int) -> void:
+	autosave_elapsed=0.0
 	custom_map={}
 	if is_instance_valid(world):
 		remove_child(world)
@@ -592,11 +692,12 @@ func feedback(message: String, success: bool) -> void:
 	var color:=Color("#b4e1a0") if success else Color("#ffb8a6")
 	status.modulate=color
 	hud_status.modulate=color
-	load_button.disabled=not FileAccess.file_exists(save_path) and not FileAccess.file_exists(save_path+".bak")
 
-func save_game() -> void:
+func save_game(destination:String="",automatic:bool=false) -> bool:
+	if destination.is_empty():destination=save_path
 	if is_instance_valid(dungeons) and dungeons.active>=0:
-		dungeon_status.text="Return to the settlement before saving.";return
+		dungeon_status.text="Return to the settlement before saving."
+		return false
 	var snapshot:=ConfigFile.new()
 	snapshot.set_value("settlement","version",11 if kingdom!=null else 10 if is_instance_valid(dungeons) else 9 if is_instance_valid(gameplay) else 7)
 	if is_instance_valid(gameplay):snapshot.set_value("settlement","gameplay",gameplay.snapshot())
@@ -614,28 +715,37 @@ func save_game() -> void:
 	snapshot.set_value("camera","focus",focus)
 	snapshot.set_value("camera","yaw",yaw)
 	snapshot.set_value("camera","distance",distance)
-	var temp:=save_path+".tmp"
+	var temp:=destination+".tmp"
 	var err:=snapshot.save(temp)
+	if err==OK and not read_valid(ConfigFile.new(),temp):
+		err=ERR_FILE_CORRUPT
+	# Never replace the last good backup with a damaged primary file.
+	if err==OK and FileAccess.file_exists(destination) and read_valid(ConfigFile.new(),destination):
+		var temporary_backup:=destination+".bak.tmp"
+		err=DirAccess.copy_absolute(destination,temporary_backup)
+		if err==OK:err=DirAccess.rename_absolute(temporary_backup,destination+".bak")
 	if err==OK:
-		var check:=ConfigFile.new()
-		err=check.load(temp)
-		if err==OK and check.get_value("settlement","seed",null)!=current_seed: err=ERR_FILE_CORRUPT
-	if err==OK and FileAccess.file_exists(save_path):
-		err=DirAccess.copy_absolute(save_path,save_path+".bak")
-	if err==OK:
-		err=DirAccess.rename_absolute(temp,save_path)
+		err=DirAccess.rename_absolute(temp,destination)
 	if err!=OK:
 		feedback("Save failed: "+error_string(err),false)
-		return
-	feedback("Saved • Seed %d • %s"%[current_seed,clock_text()],true)
+		if saves_overlay.visible:save_slot_info.text="Save failed: "+error_string(err)
+		return false
+	if not automatic:
+		var slot:=manual_save_paths.find(destination)
+		var name:="Slot %d"%(slot+1) if slot>=0 else "Settlement"
+		feedback("%s saved • Seed %d • %s"%[name,current_seed,clock_text()],true)
+	if saves_overlay.visible:refresh_save_slot()
+	return true
 
-func load_game() -> void:
+func load_game(source:String="") -> void:
+	if source.is_empty():source=save_path
 	var snapshot:=ConfigFile.new()
 	var recovered:=false
-	if not read_valid(snapshot,save_path):
+	if not read_valid(snapshot,source):
 		snapshot=ConfigFile.new()
-		if not read_valid(snapshot,save_path+".bak"):
+		if not read_valid(snapshot,source+".bak"):
 			feedback("No valid local settlement save found.",false)
+			if saves_overlay.visible:refresh_save_slot()
 			return
 		recovered=true
 	new_world(snapshot.get_value("settlement","seed"))
@@ -724,6 +834,7 @@ func clock_text() -> String:
 	return "Day %d  •  %02d:%02d%s"%[day,minutes/60,minutes%60," (paused)" if paused else ""]
 
 func resume() -> void:
+	saves_overlay.hide()
 	running=true
 	menu.hide()
 	settings_panel.hide()
@@ -746,7 +857,6 @@ func show_menu() -> void:
 	hud.hide()
 	settings_panel.hide()
 	menu.show()
-	load_button.disabled=not FileAccess.file_exists(save_path) and not FileAccess.file_exists(save_path+".bak")
 
 func update_camera() -> void:
 	if direct_mode and is_instance_valid(residents) and residents.controlled>=0:
@@ -767,6 +877,10 @@ func update_camera() -> void:
 	camera.look_at(focus)
 
 func _unhandled_input(event: InputEvent) -> void:
+	if saves_overlay.visible:
+		if event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE:
+			saves_overlay.hide()
+		return
 	if controls_panel.visible:
 		if event is InputEventKey and event.pressed and not event.echo:
 			if event.keycode==KEY_ESCAPE:
@@ -853,7 +967,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		if event.button_index==MOUSE_BUTTON_LEFT:
 			var destination:=strategy_point(event.position)
-			if destination.is_finite():
+			if destination.is_finite() and gameplay.navigable_at(destination):
 				command_move_pending=false
 				if rally_site>=0:
 					var site:Dictionary=gameplay.sites[rally_site]
@@ -864,7 +978,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				else:
 					move_selected(destination,event.shift_pressed,movement_kind)
 			else:
-				feedback("Choose dry ground within the map.",false)
+				feedback("Choose clear, dry ground within the map.",false)
 			return
 	if is_instance_valid(gameplay) and not direct_mode and not rally_pending:
 		if event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT:
@@ -911,6 +1025,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				feedback("Select a resident, then press %s to take control and attack."%direct_key,false)
 
 func _process(delta: float) -> void:
+	if saves_overlay.visible:return
 	update_world_light()
 	refresh_placement_marker()
 	if is_instance_valid(dungeons) and dungeons.active>=0:
@@ -937,6 +1052,11 @@ func _process(delta: float) -> void:
 	update_camera()
 	if editor_active: return
 	if not paused:
+		if autosave_enabled and not legacy_test and manual_save_paths.has(save_path):
+			autosave_elapsed+=delta
+			if autosave_elapsed>=AUTOSAVE_INTERVAL:
+				autosave_elapsed=0.0
+				save_game(autosave_path,true)
 		day_seconds+=delta*speed
 		economy.advance(delta*speed)
 		if is_instance_valid(gameplay):gameplay.tick(delta*speed)
@@ -971,6 +1091,8 @@ func _process(delta: float) -> void:
 			military_alert.text="Low food reserves"
 		elif gameplay.capacity_for("food")>0 and economy.amount("food")>=gameplay.capacity_for("food"):
 			military_alert.text="Food storage is full"
+		elif gameplay.message.contains("could not reach"):
+			military_alert.text=gameplay.message
 	clock_label.text=clock_text()
 
 func smoke_test() -> void:
@@ -1983,6 +2105,15 @@ func refresh_site()->void:
 	for j in gameplay.jobs.values():
 		if j.site==site_idx:count+=1;cargo+=j.cargo
 	var detail:="Assigned: %d  |  In transit: %d"%[count,cargo]
+	var worker_lines:=0
+	for id in gameplay.jobs:
+		if gameplay.jobs[id].site!=site_idx or id>=residents.profiles.size():continue
+		if worker_lines>=5:
+			detail+="\n… more assigned"
+			break
+		var job_state:String=gameplay.job_status(id)
+		detail+="\n%s — %s"%[residents.profiles[id].name,job_state]
+		worker_lines+=1
 	if not Gameplay.RESOURCES.has(s.kind):
 		detail+="\nHealth: %.0f / %.0f"%[s.health,gameplay.max_health(s.kind)]
 		if s.destroyed:detail+=" • DESTROYED"
@@ -2000,10 +2131,12 @@ func refresh_site()->void:
 	construction_priority.visible=not s.complete or s.get("repair",false)
 	barracks_rally.visible=s.kind=="Barracks" and s.complete and not s.destroyed
 	clear_barracks_rally.visible=barracks_rally.visible and s.has("rally")
-	if not s.complete:detail+="\nBuild progress: %.0f%%"%(100*s.progress/Gameplay.TEMPLATES[s.kind][2])
+	if not s.complete:
+		detail+="\nBuild progress: %.0f%%"%(100*s.progress/Gameplay.TEMPLATES[s.kind][2])
+		if count==0:detail+="\nWaiting for a builder."
 	elif Gameplay.RESOURCES.has(s.kind):detail+="\nDeposit: %d / 120 (regenerates)"%s.remaining
 	elif s.kind=="Barracks":
-		detail+="\nTraining queue: %d"%s.queue.size()
+		detail+="\nTraining queue: %d • Eligible civilians: %d"%[s.queue.size(),gameplay.available_trainees().size()]
 		detail+="\nRally point set" if s.has("rally") else "\nNo rally point"
 		var role:String=Military.CLASSES[site_troop.selected]
 		for k in Military.COSTS[role]:detail+="\n%s: %d required / %d available"%[k.capitalize(),Military.COSTS[role][k]*int(site_count.value),economy.amount(k)]
@@ -2026,7 +2159,7 @@ func move_selected(p:Vector2,append:bool=false,kind:String="Rally")->void:
 				continue
 			gameplay.move_queue.erase(i)
 			gameplay.jobs.erase(i)
-			gameplay.paths.erase(i)
+			gameplay.clear_travel(i)
 			gameplay.move_orders[i]=p
 			residents.profiles[i].job="Hold"
 	feedback("Waypoint queued." if append else kind+" order issued.",true)
@@ -2064,8 +2197,10 @@ func world_click(e:InputEventMouseButton)->void:
 			for i in gameplay.selected_ids:
 				if gameplay.assign_one(i,nearest):assigned+=1
 			feedback("%d residents assigned."%assigned,assigned>0)
-		else:
+		elif gameplay.navigable_at(p):
 			move_selected(p,e.shift_pressed)
+		else:
+			feedback("Choose clear, dry ground.",false)
 		return
 	if person>=0 and (nearest<0 or e.shift_pressed):
 		if not e.shift_pressed:gameplay.selected_ids.clear()
@@ -2773,4 +2908,89 @@ func visual_test()->void:
 	update_world_light(true)
 	assert(sun.visible)
 	print("VISUAL_PASS")
+	get_tree().quit()
+
+func reliability_test()->void:
+	manual_save_paths.assign(["user://reliability-1.cfg","user://reliability-2.cfg","user://reliability-3.cfg"])
+	autosave_path="user://reliability-auto.cfg"
+	for path in manual_save_paths+[autosave_path]:
+		for suffix in ["",".bak",".tmp",".bak.tmp"]:DirAccess.remove_absolute(path+suffix)
+	save_path=manual_save_paths[0]
+	new_world(42)
+	resume()
+	paused=true
+	save_game()
+	new_world(99)
+	resume()
+	save_game(manual_save_paths[1])
+	assert(read_valid(ConfigFile.new(),manual_save_paths[0]))
+	open_saves_panel()
+	save_slot_picker.select(1)
+	refresh_save_slot()
+	assert(not slot_load_button.disabled and save_slot_info.text.contains("Seed 99"))
+	save_slot_picker.select(2)
+	refresh_save_slot()
+	assert(slot_load_button.disabled)
+	saves_overlay.hide()
+	autosave_enabled=true
+	autosave_elapsed=AUTOSAVE_INTERVAL-.01
+	paused=false
+	_process(.05)
+	var autosaved:=ConfigFile.new()
+	assert(read_valid(autosaved,autosave_path) and autosaved.get_value("settlement","seed")==99)
+	load_game(manual_save_paths[0])
+	assert(current_seed==42 and paused)
+	assert(save_path==manual_save_paths[0])
+	day_seconds=280
+	save_game(autosave_path,true)
+	var corrupt:=FileAccess.open(autosave_path,FileAccess.WRITE)
+	corrupt.store_string("invalid save")
+	corrupt.close()
+	open_saves_panel()
+	save_slot_picker.select(3)
+	refresh_save_slot()
+	assert(save_slot_info.text.contains("Backup available") and slot_save_button.disabled)
+	load_selected_slot()
+	assert(current_seed==99 and paused)
+	assert(save_path==manual_save_paths[0])
+	corrupt=FileAccess.open(autosave_path,FileAccess.WRITE)
+	corrupt.store_string("invalid save again")
+	corrupt.close()
+	save_game(autosave_path,true)
+	var backup:=ConfigFile.new()
+	assert(read_valid(backup,autosave_path+".bak"))
+	assert(backup.get_value("settlement","seed")==99)
+
+	new_world(42)
+	resume()
+	paused=true
+	military.auto_raids=false
+	var soldier:int=military.soldiers()[0]
+	var unit:Node3D=residents.actors[soldier]
+	unit.position=Vector3(60,world.height(60,60),60)
+	military.order([soldier],"Rally",Vector2(61.2,60))
+	military.order([soldier],"Rally",Vector2(65,60),true)
+	military.tick(.05)
+	assert(military.orders[soldier].point==Vector2(65,60))
+	gameplay.travel_goal[soldier]=Vector2(65,60)
+	gameplay.travel_delay[soldier]=gameplay.BLOCKED_ORDER_SECONDS
+	military.tick(.05)
+	assert(military.orders[soldier].kind=="Hold")
+	assert(gameplay.message.contains("could not reach"))
+	var barracks:int=gameplay.add_site("Barracks",Vector2(55,44),true)
+	gameplay.sites[barracks].rally=Vector2(66,50)
+	economy.set_amount("gold",80)
+	economy.set_amount("iron",30)
+	assert(gameplay.queue_training(barracks,"Swordsman",1)=="")
+	var trainee:int=gameplay.sites[barracks].queue[0]
+	assert(gameplay.job_status(trainee)=="Heading to barracks")
+	var point:Vector2=gameplay.work_point(gameplay.sites[barracks])
+	residents.actors[trainee].position=Vector3(point.x,world.height(point.x,point.y),point.y)
+	gameplay.jobs[trainee].timer=gameplay.TRAIN_SECONDS-.01
+	gameplay.tick(.05)
+	assert(residents.profiles[trainee].role=="Swordsman")
+	assert(military.orders[trainee].point==Vector2(66,50))
+	for path in manual_save_paths+[autosave_path]:
+		for suffix in ["",".bak",".tmp",".bak.tmp"]:DirAccess.remove_absolute(path+suffix)
+	print("RELIABILITY_PASS")
 	get_tree().quit()

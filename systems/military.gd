@@ -263,7 +263,15 @@ func tick(dt:float)->void:
 		var target:=nearest_enemy(pos,25.0 if cmd.kind!="Hold" else RANGE[p.role])
 		if cmd.kind=="Attack move":
 			target=nearest_visible_enemy(a,maxf(12.0,RANGE[p.role]))
-		if cmd.kind in ["Rally","Attack move"] and pos.distance_to(cmd.point)<=.8:
+		var arrival:float=gameplay.ARRIVAL_DISTANCE if physical else .8
+		var moving_order:bool=cmd.kind in ["Rally","Attack move"]
+		var blocked:bool=physical and moving_order and gameplay.travel_goal.get(i)==cmd.point and gameplay.route_blocked(i,gameplay.BLOCKED_ORDER_SECONDS)
+		if moving_order and (pos.distance_to(cmd.point)<=arrival or blocked):
+			if blocked:
+				gameplay.dispatch_blocked_order(i)
+				message=gameplay.message
+			elif physical:
+				gameplay.clear_travel(i)
 			var pending:Array=cmd.get("pending",[])
 			if not pending.is_empty():
 				cmd=pending.pop_front()
