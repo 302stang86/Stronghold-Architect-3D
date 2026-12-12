@@ -173,17 +173,29 @@ func follow(a:Node3D,target:Vector2,dt:float)->void:
 		if p.distance_to(center)>.05:move_on_floor(a,p.direction_to(center),minf(dt*2.8,p.distance_to(center)))
 
 func attack()->bool:
-	if active<0 or not living_member(leader) or attack_cd>0:return false
+	if active<0 or not living_member(leader):
+		return false
+	if attack_cd>0:
+		status="Weapon recovering."
+		return false
 	var a:=members[leader]
 	var reach:float=12.0 if residents.profiles[party[leader]].role=="Archer" else 2.7
 	var target:Node3D=null;var best:=reach
 	for f in foes:
 		var dist:=a.position.distance_to(f.position)
 		if dist<=best and sight(a.position,f.position):target=f;best=dist
-	if target==null:status="No enemy in reach.";return false
+	residents.show_attack(a)
+	attack_cd=.7
+	if target==null:
+		status="Attack missed. No clear enemy in reach."
+		return false
+	var offset:=a.position-target.position
+	if Vector2(offset.x,offset.z).length_squared()>.001:
+		a.rotation.y=atan2(offset.x,offset.z)
 	var role:String=residents.profiles[party[leader]].role
 	var dmg:float=20.0 if role in ["Guard","Swordsman","Spearman","Archer"] else 12.0
-	damage_foe(target,dmg+float(residents.profiles[party[leader]].get("weapon_bonus",0)));attack_cd=.7
+	status="Attack landed."
+	damage_foe(target,dmg+float(residents.profiles[party[leader]].get("weapon_bonus",0)))
 	var flash:MeshInstance3D=residents.ball(chamber,target.position+Vector3.UP,.22,residents.material("#ffd681"))
 	get_tree().create_timer(.1).timeout.connect(flash.queue_free)
 	return true

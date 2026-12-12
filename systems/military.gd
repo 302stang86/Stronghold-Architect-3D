@@ -165,9 +165,30 @@ func strike(i:int,target:int)->bool:
 
 func direct_attack()->String:
 	var i:int=residents.controlled
-	if i<0:return "Enter direct control first."
-	var target:=nearest_enemy(position2(residents.actors[i]),RANGE.get(residents.profiles[i].role,2.0))
-	return "Attack landed." if strike(i,target) else "No clear target in range or weapon recovering."
+	if i<0:
+		return "Enter direct control first."
+	if cooldowns.get(i,0.0)>0:
+		return "Weapon recovering."
+	var actor:Node3D=residents.actors[i]
+	var role:String=residents.profiles[i].role
+	var reach:float=RANGE.get(role,2.0)
+	var target:=-1
+	var nearest:=reach
+	var obstructed:=false
+	for index in actors.size():
+		var gap:=position2(actor).distance_to(position2(actors[index]))
+		if gap>nearest:
+			continue
+		if not clear_shot(actor,actors[index]):
+			obstructed=true
+			continue
+		target=index
+		nearest=gap
+	residents.show_attack(actor)
+	if strike(i,target):
+		return "Attack landed."
+	cooldowns[i]=1.5 if role=="Archer" else 1.0
+	return "Attack blocked by an obstacle." if obstructed else "Attack missed. No enemy in range."
 
 func enemy_move(i:int,dest:Vector2,dt:float)->void:
 	var a:=actors[i]

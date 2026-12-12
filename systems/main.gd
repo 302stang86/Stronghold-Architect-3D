@@ -7,6 +7,7 @@ var command_row:HBoxContainer
 var map_refresh:=0.0
 var unit_signature:=[]
 var return_strategy:Button
+var direct_attack_button:Button
 var template_category:OptionButton
 var placement_marker:MeshInstance3D
 var placement_material:StandardMaterial3D
@@ -359,6 +360,8 @@ func make_hud() -> void:
 	button(navigation,"Center camera",func(): focus=Vector3.ZERO;distance=72;yaw=0.65;update_camera())
 	return_strategy=button(navigation,"Return to strategy",end_direct)
 	return_strategy.hide()
+	direct_attack_button=button(navigation,"Attack",attempt_direct_attack)
+	direct_attack_button.hide()
 	var orders:=HBoxContainer.new()
 	column.add_child(orders)
 	var strip_scroll:=ScrollContainer.new()
@@ -400,6 +403,8 @@ func order_hud_soldiers(kind:String)->void:
 
 func refresh_strategy_hud(delta:float)->void:
 	return_strategy.visible=direct_mode
+	direct_attack_button.visible=direct_mode
+	direct_attack_button.text="Attack (%s)"%OS.get_keycode_string(controls_config.key("Character","Attack"))
 	hud_pause.text="Resume" if paused else "Pause"
 	for i in hud_speed.size():
 		hud_speed[i].modulate=Color("#ead39a") if speed==i+1 else Color.WHITE
@@ -735,7 +740,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if key_event(event,"Dungeons"):open_dungeon_panel();return
 		if key_event(event,"Military"): toggle_military(); return
 		if key_event(event,"Attack") and direct_mode:
-			if not paused:feedback(military.direct_attack(),true)
+			attempt_direct_attack()
 			return
 		if key_event(event,"Economy"): toggle_economy(); return
 		if key_event(event,"People"): toggle_residents(); return
@@ -748,7 +753,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if direct_mode and event is InputEventMouseButton and event.pressed:
 		if event.button_index==MOUSE_BUTTON_LEFT:
-			if not paused:feedback(military.direct_attack(),true)
+			attempt_direct_attack()
 			return
 		if event.button_index in [MOUSE_BUTTON_WHEEL_UP,MOUSE_BUTTON_WHEEL_DOWN]:
 			direct_zoom=clampf(direct_zoom+(1 if event.button_index==MOUSE_BUTTON_WHEEL_DOWN else -1),3,14);update_camera();return
@@ -804,6 +809,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		if key_event(event,"Pause"): paused=not paused
 		for n in range(1,4):
 			if key_event(event,"Speed %d"%n):speed=n;paused=false
+		if not direct_mode and (event.physical_keycode==KEY_F or event.keycode==KEY_F) and not event.ctrl_pressed and not event.alt_pressed:
+			var strategy_keys:Dictionary=controls_config.bindings["Strategy"]
+			if KEY_F not in strategy_keys.values():
+				var direct_key:=OS.get_keycode_string(controls_config.key("Strategy","Direct control"))
+				feedback("Select a resident, then press %s to take control and attack."%direct_key,false)
 
 func _process(delta: float) -> void:
 	refresh_placement_marker()
@@ -1363,6 +1373,21 @@ func toggle_residents()->void:
 	building=false;construction_panel.hide()
 	resident_panel.visible=not resident_panel.visible
 	if resident_panel.visible:refresh_resident_picker()
+
+func attempt_direct_attack()->void:
+	if not direct_mode:
+		return
+	if paused:
+		feedback("Game paused. Resume to attack.",false)
+		return
+	var result:String=military.direct_attack()
+	feedback(result,result=="Attack landed.")
+
+func attempt_dungeon_attack()->void:
+	if dungeon_paused:
+		dungeons.status="Expedition paused. Resume to attack."
+	else:
+		dungeons.attack()
 
 func start_direct()->void:
 	if not running or direct_mode:return
@@ -2077,7 +2102,7 @@ func make_dungeons()->void:
 	label(dh,"UNDERGROUND EXPEDITION",20)
 	dungeon_status=label(dh,"",15);dungeon_status.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	var row:=HBoxContainer.new();dh.add_child(row)
-	button(row,"Attack (F)",func():if not dungeon_paused:dungeons.attack())
+	button(row,"Attack (%s)"%OS.get_keycode_string(controls_config.key("Dungeon","Attack")),attempt_dungeon_attack)
 	button(row,"Interact (E)",func():if not dungeon_paused:dungeons.status=dungeons.interact())
 	button(row,"Switch leader (Tab)",func():dungeons.switch_leader())
 	button(row,"Abandon expedition",func():leave_dungeon(false))
@@ -2123,11 +2148,11 @@ func enter_dungeon()->void:
 
 func dungeon_input(event:InputEvent)->void:
 	if event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_LEFT:
-		if not dungeon_paused:dungeons.attack()
+		attempt_dungeon_attack()
 	if event is InputEventMouseMotion and Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE):
 		dungeon_yaw-=event.relative.x*mouse_sensitivity
 	if event is InputEventKey and event.pressed and not event.echo:
-		if key_event(event,"Attack") and not dungeon_paused:dungeons.attack()
+		if key_event(event,"Attack"):attempt_dungeon_attack()
 		elif key_event(event,"Interact") and not dungeon_paused:dungeons.status=dungeons.interact()
 		elif key_event(event,"View"):dungeons.switch_leader()
 		elif key_event(event,"Pause") or event.keycode==KEY_ESCAPE:dungeon_paused=not dungeon_paused
@@ -2193,7 +2218,12 @@ func dungeon_test()->void:
 			if here.distance_to(waypoint)<.05:break
 			assert(dungeons.move_on_floor(a,here.direction_to(waypoint),minf(.4,here.distance_to(waypoint))))
 	assert(a.position.distance_to(foe.position)<.1)
-	assert(dungeons.attack())
+	var attack_key:=InputEventKey.new()
+	attack_key.pressed=true
+	attack_key.physical_keycode=controls_config.key("Dungeon","Attack")
+	var previous_health:float=foe.get_meta("health")
+	_unhandled_input(attack_key)
+	assert(float(foe.get_meta("health"))<previous_health)
 	dungeons.damage_foe(foe,1000)
 	var chest:Node3D=dungeons.chamber.get_node("Chest1")
 	dungeons.members[0].position=chest.position
@@ -2464,5 +2494,29 @@ func interface_test()->void:
 	assert(gameplay.placement_error("House",Vector2.ZERO)!="")
 	await get_tree().process_frame
 	assert(gameplay_panel.get_rect().end.y<=544)
+	resident_picker.select(1)
+	start_direct()
+	var attack_key:=InputEventKey.new()
+	attack_key.pressed=true
+	attack_key.physical_keycode=controls_config.key("Character","Attack")
+	_unhandled_input(attack_key)
+	assert(hud_status.text=="Game paused. Resume to attack.")
+	paused=false
+	_unhandled_input(attack_key)
+	assert(hud_status.text=="Attack missed. No enemy in range.")
+	assert(military.cooldowns.get(1,0.0)>0)
+	paused=true
+	assert(military.spawn_raid())
+	var actor:Node3D=residents.actors[1]
+	actor.position=Vector3(70,world.height(70,65),65)
+	military.actors[0].position=actor.position+Vector3.RIGHT
+	await get_tree().physics_frame
+	military.cooldowns.clear()
+	var health:float=military.enemies[0].health
+	paused=false
+	_unhandled_input(attack_key)
+	assert(hud_status.text=="Attack landed.")
+	assert(military.enemies[0].health<health)
+	paused=true
 	print("INTERFACE_PASS")
 	get_tree().quit()

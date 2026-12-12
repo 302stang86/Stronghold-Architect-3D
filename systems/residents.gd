@@ -151,6 +151,15 @@ func move_actor(i:int,dir:Vector2,delta:float)->bool:
 	profiles[i].x=pos.x;profiles[i].z=pos.y
 	return true
 
+func show_attack(actor:Node3D)->void:
+	var arm:=actor.get_node_or_null("Body/ArmR") as Node3D
+	if arm==null:
+		return
+	arm.rotation.z=0.35
+	var swing:=arm.create_tween()
+	swing.tween_property(arm,"rotation:z",1.7,0.09)
+	swing.tween_property(arm,"rotation:z",0.0,0.22)
+
 func animate(i:int,moving:bool)->void:
 	var body:=actors[i].get_node("Body")
 	var swing:=sin(elapsed*10+i)*.55 if moving else sin(elapsed*2+i)*.025
