@@ -11,6 +11,30 @@ float grain(vec2 cell) {
 	return fract(sin(dot(mod(cell, 173.0), vec2(27.1, 91.7))) * 43758.54);
 }
 
+float ground_hash(vec2 cell) {
+	vec3 h = fract(vec3(cell.xyx) * vec3(0.1031, 0.1099, 0.0973));
+	h += dot(h, h.yzx + 33.33);
+	return fract((h.x + h.y) * h.z);
+}
+
+float ground_noise(vec2 point) {
+	vec2 cell = floor(point);
+	vec2 weight = smoothstep(vec2(0.0), vec2(1.0), fract(point));
+	float bottom = mix(ground_hash(cell), ground_hash(cell + vec2(1.0, 0.0)), weight.x);
+	float top = mix(ground_hash(cell + vec2(0.0, 1.0)), ground_hash(cell + vec2(1.0, 1.0)), weight.x);
+	return mix(bottom, top, weight.y) - 0.5;
+}
+
+float ground_variation(vec2 point, float pixel_width) {
+	// Blend offset, rotated noise layers to avoid repeated bands at strategy zoom.
+	vec2 rotated = vec2(dot(point, vec2(0.8, 0.6)), dot(point, vec2(-0.6, 0.8)));
+	float broad = ground_noise(point * 0.10 + vec2(17.0, 53.0));
+	float patches = ground_noise(rotated * 0.37 + vec2(41.0, -12.0));
+	float detail_fade = 1.0 - smoothstep(0.05, 0.22, pixel_width);
+	float detail = ground_noise(rotated * 5.0 + vec2(-11.0, 26.0)) * detail_fade;
+	return 1.0 + broad * 0.12 + patches * 0.075 + detail * 0.045;
+}
+
 float masonry(vec2 point, vec2 brick) {
 	vec2 grid = point / brick;
 	grid.x += mod(floor(grid.y), 2.0) * 0.5;
@@ -42,7 +66,8 @@ void fragment() {
 		} else if (surface_kind == 3) {
 			value = masonry(p, vec2(0.45, 0.34)) * (0.9 + 0.2 * fine);
 		} else if (surface_kind == 4) {
-			value = 0.86 + 0.12 * sin(p.x * 1.8 + sin(p.y * 0.73)) + 0.10 * sin(p.y * 2.55 - p.x * 0.8) + 0.13 * fine * distance_fade;
+			vec2 footprint = fwidth(world_point.xz);
+			value = ground_variation(world_point.xz, max(footprint.x, footprint.y));
 		} else {
 			value = 0.90 + 0.22 * fine;
 		}
