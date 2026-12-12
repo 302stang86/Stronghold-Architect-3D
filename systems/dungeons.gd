@@ -20,6 +20,7 @@ var nav:AStarGrid2D
 var leader:=0
 var pending:Dictionary={}
 var gear:Array=[]
+var trip_chests:Array[int]=[]
 var attack_cd:=0.0
 var assist_cd:Dictionary={}
 var status:="Explore, defeat enemies and return with loot."
@@ -131,7 +132,7 @@ func begin(tier:int,indices:Array)->String:
 	for i in indices:
 		if i is int and i>=0 and i<residents.profiles.size() and residents.profiles[i].health>0 and not residents.away.has(i) and i not in chosen:chosen.append(i)
 	if chosen.is_empty() or chosen.size()>4:return "Select 1–4 living residents."
-	active=tier;party=chosen;leader=0;pending.clear();gear.clear();attack_cd=0;assist_cd.clear();exit_requested=false
+	active=tier;party=chosen;leader=0;pending.clear();gear.clear();trip_chests.clear();attack_cd=0;assist_cd.clear();exit_requested=false
 	records[tier].visits+=1
 	layout(tier);build_chamber()
 	var p:=point(rooms[0])
@@ -269,7 +270,7 @@ func interact()->String:
 		var chest:=chamber.get_node_or_null("Chest%d"%i) as Node3D
 		if chest==null or a.position.distance_to(chest.position)>2.6:continue
 		if i not in records[active].defeated:return "Defeat the guardian of this chamber first."
-		records[active].opened.append(i);chest.queue_free()
+		records[active].opened.append(i);trip_chests.append(i);chest.queue_free()
 		pending["gold"]=int(pending.get("gold",0))+12+active*8
 		pending["iron"]=int(pending.get("iron",0))+2+active
 		pending["food"]=int(pending.get("food",0))+6
@@ -280,6 +281,7 @@ func interact()->String:
 func finish(bank:bool)->String:
 	if active<0:return ""
 	var report:="Party returned."
+	var record:Dictionary=records[active]
 	if bank and party.any(func(i):return residents.profiles[i].health>0):
 		for k in pending:
 			var amount:int=pending[k]
@@ -289,11 +291,18 @@ func finish(bank:bool)->String:
 			if residents.profiles[g.member].health>0:
 				residents.profiles[g.member].outfit=g.outfit
 				residents.profiles[g.member]["weapon_bonus"]=maxi(int(residents.profiles[g.member].get("weapon_bonus",0)),g.weapon_bonus)
-		report="Loot delivered: "+str(pending)
-	else:report="Expedition abandoned. Unbanked loot lost."
+		record.returns=int(record.get("returns",0))+1
+		record.recovered_gold=int(record.get("recovered_gold",0))+int(pending.get("gold",0))
+		var rewards:Array[String]=[]
+		for good in pending:rewards.append("%d %s"%[pending[good],good])
+		report="Party returned safely." if rewards.is_empty() else "Loot delivered: "+", ".join(rewards)
+	else:
+		for chest_id in trip_chests:record.opened.erase(chest_id)
+		record.retreats=int(record.get("retreats",0))+1
+		report="Expedition ended. Unbanked chests can be recovered on another visit."
 	for i in party:residents.update_model(i)
 	remove_child(chamber);chamber.queue_free();chamber=null
-	members.clear();foes.clear();party.clear();gear.clear();pending.clear();active=-1;exit_requested=false
+	members.clear();foes.clear();party.clear();gear.clear();pending.clear();trip_chests.clear();active=-1;exit_requested=false
 	return report
 
 func snapshot()->Dictionary:
@@ -302,6 +311,8 @@ static func valid(d:Variant)->bool:
 	if not d is Dictionary or d.get("version")!=1 or not d.get("records") is Array or d.records.size()!=3:return false
 	for r in d.records:
 		if not r is Dictionary or not r.get("discovered") is bool or not r.get("cleared") is bool or not r.get("visits") is int or r.visits<0:return false
+		for counter in ["returns","recovered_gold","retreats"]:
+			if not r.get(counter,0) is int or r.get(counter,0)<0:return false
 		for key in ["defeated","opened"]:
 			if not r.get(key) is Array or r[key].size()>6:return false
 			for i in r[key]:

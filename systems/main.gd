@@ -2756,7 +2756,14 @@ func make_dungeons()->void:
 	button(row,"Attack (%s)"%OS.get_keycode_string(controls_config.key("Dungeon","Attack")),attempt_dungeon_attack)
 	button(row,"Interact (E)",func():if not dungeon_paused:dungeons.status=dungeons.interact())
 	button(row,"Switch leader (Tab)",func():dungeons.switch_leader())
-	button(row,"Abandon expedition",func():leave_dungeon(false))
+	var retreat:=ConfirmationDialog.new()
+	retreat.title="Leave expedition?"
+	retreat.dialog_text="The party will return without its current loot. The unbanked chests can be recovered on another visit."
+	retreat.ok_button_text="Leave expedition"
+	retreat.confirmed.connect(func():
+		if dungeons.active>=0:leave_dungeon(false))
+	add_child(retreat)
+	button(row,"Abandon expedition",func():retreat.popup_centered())
 	label(dh,"Stamina • Hold Shift to sprint",13)
 	dungeon_stamina_meter=make_stamina_meter(dh)
 	dungeon_hud.hide()
@@ -2783,7 +2790,8 @@ func refresh_dungeon_panel()->void:
 	var i:=dungeon_choice.selected
 	if i<0:return
 	var r:Dictionary=dungeons.records[i]
-	dungeon_info.text=["Tier I — Easy","Tier II — Moderate","Tier III — Hard"][i]+"\n"+("Discovered" if r.discovered else "Undiscovered — locate, then click the entrance.")+"\nChests opened: %d • %s"%[r.opened.size(),"Guardian defeated" if r.cleared else "Guardian alive"]
+	dungeon_info.text=["Tier I — Easy","Tier II — Moderate","Tier III — Hard"][i]+"\n"+("Discovered" if r.discovered else "Undiscovered — locate, then click the entrance.")+"\nChests banked: %d • %s"%[r.opened.size(),"Guardian defeated" if r.cleared else "Guardian alive"]
+	dungeon_info.text+="\nVisits %d • Returns %d • Retreats %d • Gold banked %d"%[r.visits,r.get("returns",0),r.get("retreats",0),r.get("recovered_gold",0)]
 
 func enter_dungeon()->void:
 	var ids:Array=[]

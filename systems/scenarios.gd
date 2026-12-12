@@ -88,8 +88,6 @@ func dungeon_return(final_cache:bool,banked:bool)->void:
 		return
 	if banked:
 		advance()
-	else:
-		result="lost"
 
 func instructions(difficulty:int)->String:
 	if result=="won":
