@@ -100,10 +100,7 @@ func rebuild_terrain() -> void:
 	st.index()
 	st.generate_normals()
 	terrain_node.mesh=st.commit()
-	var m:=StandardMaterial3D.new()
-	m.vertex_color_use_as_albedo=true
-	m.roughness=1
-	terrain_node.material_override=m
+	terrain_node.material_override=Visuals.surface("grass",true)
 
 func clear_nodes(parent: Node) -> void:
 	for child in parent.get_children():
@@ -116,39 +113,21 @@ func rebuild() -> void:
 	if has_natural_water(): add_natural_water()
 	rng.seed=seed_id
 	var count:=clampi(map_size*2,180,1100)
-	var trunk_mesh:=CylinderMesh.new()
-	trunk_mesh.top_radius=0.14
-	trunk_mesh.bottom_radius=0.28
-	trunk_mesh.height=2.5
-	trunk_mesh.radial_segments=6
-	var trunks:=MultiMesh.new()
-	trunks.transform_format=MultiMesh.TRANSFORM_3D
-	trunks.mesh=trunk_mesh
-	if biome=="Woodland": count*=2
-	if biome=="Drylands": count/=4
-	var trunk_positions: Array[Vector3]=[]
+	if biome=="Woodland":count*=2
+	if biome=="Drylands":count/=4
+	var forest:Array[Transform3D]=[]
 	for i in count:
 		var x:=rng.randf_range(-map_size/2+4,map_size/2-4)
 		var z:=rng.randf_range(-map_size/2+4,map_size/2-4)
-		if absf(x)<32 and absf(z)<32: continue
-		if has_natural_water() and height(x,z)<2.2: continue
-		var mesh:=CylinderMesh.new()
-		mesh.top_radius=0.06
-		mesh.bottom_radius=1.4
-		mesh.height=4
-		mesh.radial_segments=7
-		var n:=MeshInstance3D.new()
-		n.mesh=mesh
-		n.material_override=mat("leaf")
-		n.position=Vector3(x,height(x,z)+3,z)
-		trunk_positions.append(Vector3(x,height(x,z)+1.25,z))
-		generated.add_child(n)
-	trunks.instance_count=trunk_positions.size()
-	for i in trunk_positions.size(): trunks.set_instance_transform(i,Transform3D(Basis.IDENTITY,trunk_positions[i]))
-	var trunk_nodes:=MultiMeshInstance3D.new()
-	trunk_nodes.multimesh=trunks
-	trunk_nodes.material_override=mat("wood")
-	generated.add_child(trunk_nodes)
+		if absf(x)<32 and absf(z)<32:continue
+		var y:=height(x,z)
+		if has_natural_water() and y<2.2:continue
+		# Variation comes from the coordinates so map generation retains the same tree distribution.
+		var tree_scale:=.76+absf(sin(x*6.12+z*1.38))*.44
+		forest.append(Transform3D(Basis(Vector3.UP,x).scaled(Vector3.ONE*tree_scale),Vector3(x,y,z)))
+	batch_forest(forest)
+	get_node("ForestTrunks").reparent(generated,false)
+	get_node("ForestCanopies").reparent(generated,false)
 	rebuild_props()
 
 func add_natural_water() -> void:
@@ -158,11 +137,8 @@ func add_natural_water() -> void:
 	n.name="NaturalWater"
 	n.mesh=plane
 	n.position.y=0.0
-	var m:=StandardMaterial3D.new()
-	m.albedo_color=Color("#3e788b")
-	m.roughness=0.28
-	m.metallic=0.12
-	n.material_override=m
+	n.material_override=Visuals.water()
+	n.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	generated.add_child(n)
 
 func sculpt(point: Vector2,radius: float,amount: float,mode: String) -> void:
@@ -243,10 +219,8 @@ func rebuild_props() -> void:
 
 func water(size: Vector3) -> void:
 	var n:=box(Vector3(0,0.09,0),size,"grass")
-	var m:=StandardMaterial3D.new()
-	m.albedo_color=Color("#477c85")
-	m.roughness=0.22
-	n.material_override=m
+	n.material_override=Visuals.water()
+	n.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 func snapshot() -> Dictionary:
 	return {"version":1,"terrain_generation":terrain_generation,"seed":str(seed_id),"size":map_size,"biome":biome,"terrain":edits.duplicate(true),"objects":objects.duplicate(true)}

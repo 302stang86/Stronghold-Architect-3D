@@ -37,17 +37,46 @@ func add_world_collisions()->void:
 				for part in prop.get_children():
 					if part is MeshInstance3D and part.mesh is BoxMesh and part.mesh.size.y>0.5:part.create_convex_collision()
 
+var material_cache:Dictionary={}
+var box_cache:Dictionary={}
+var sphere_cache:Dictionary={}
+
 func material(color:String,metallic:float=0)->StandardMaterial3D:
-	var m:=StandardMaterial3D.new();m.albedo_color=Color(color);m.roughness=.85;m.metallic=metallic;return m
+	var key:=[color,metallic]
+	if not material_cache.has(key):
+		var surface:=StandardMaterial3D.new()
+		surface.albedo_color=Color(color)
+		surface.roughness=.85
+		surface.metallic=metallic
+		material_cache[key]=surface
+	return material_cache[key]
 
 func mesh(parent:Node3D,shape:Mesh,pos:Vector3,m:Material)->MeshInstance3D:
-	var n:=MeshInstance3D.new();n.mesh=shape;n.material_override=m;parent.add_child(n);n.position=pos;return n
+	var n:=MeshInstance3D.new()
+	n.mesh=shape
+	n.material_override=m
+	parent.add_child(n)
+	n.position=pos
+	return n
 
 func box(parent:Node3D,pos:Vector3,size:Vector3,m:Material)->MeshInstance3D:
-	var b:=BoxMesh.new();b.size=size;return mesh(parent,b,pos,m)
+	var shape:BoxMesh=box_cache.get(size)
+	if shape==null:
+		shape=BoxMesh.new()
+		shape.size=size
+		if box_cache.size()<256:box_cache[size]=shape
+	return mesh(parent,shape,pos,m)
 
 func ball(parent:Node3D,pos:Vector3,r:float,m:Material)->MeshInstance3D:
-	var b:=SphereMesh.new();b.radius=r;b.height=r*2;b.radial_segments=12;b.rings=8;return mesh(parent,b,pos,m)
+	var shape:SphereMesh=sphere_cache.get(r)
+	if shape==null:
+		shape=SphereMesh.new()
+		shape.radius=r
+		shape.height=r*2
+		shape.radial_segments=12
+		shape.rings=8
+		if sphere_cache.size()<64:sphere_cache[r]=shape
+	return mesh(parent,shape,pos,m)
 
 func model(i:int)->Node3D:
 	var p:Dictionary=profiles[i]
@@ -68,6 +97,9 @@ func model(i:int)->Node3D:
 		cap.scale.y=.6
 		if p.hair=="Long":box(body,Vector3(0,1.57,.13),Vector3(.25,.38,.13),hair)
 	box(body,Vector3(0,.86,0),Vector3(.48,.1,.3),leather)
+	box(body,Vector3(0,.86,-.165),Vector3(.115,.105,.045),material("#aa8b55",.35))
+	for side in [-1,1]:
+		box(body,Vector3(side*.225,.84,.02),Vector3(.095,.2,.18),leather)
 	if p.outfit=="Robe":
 		var robe:=CylinderMesh.new();robe.top_radius=.23;robe.bottom_radius=.38;robe.height=.75;robe.radial_segments=12
 		mesh(body,robe,Vector3(0,.64,0),cloth)
@@ -80,6 +112,7 @@ func model(i:int)->Node3D:
 		var leg:=Node3D.new();leg.name="LegL" if side<0 else "LegR";body.add_child(leg);leg.position=Vector3(side*.14,.8,0)
 		box(leg,Vector3(0,-.28,0),Vector3(.22,.58,.24),leather)
 		box(leg,Vector3(0,-.62,-.05),Vector3(.24,.18,.35),leather)
+		box(leg,Vector3(0,-.46,-.09),Vector3(.23,.09,.11),material("#725747"))
 		var arm:=Node3D.new();arm.name="ArmL" if side<0 else "ArmR";body.add_child(arm);arm.position=Vector3(side*.32,1.35,0)
 		box(arm,Vector3(0,-.24,0),Vector3(.19,.48,.2),cloth)
 		ball(arm,Vector3(0,-.5,0),.095,skin)
@@ -167,6 +200,16 @@ func animate(i:int,moving:bool)->void:
 	body.get_node("LegR").rotation.x=-swing
 	body.get_node("ArmL").rotation.x=-swing*.7
 	body.get_node("ArmR").rotation.x=swing*.7
+
+func animate_work(i:int,kind:String)->void:
+	var body:=actors[i].get_node("Body")
+	var strike:=sin(elapsed*7.0+i)
+	if kind=="Farmland":
+		body.get_node("ArmL").rotation.x=-.6+strike*.33
+		body.get_node("ArmR").rotation.x=-.65-strike*.35
+	else:
+		body.get_node("ArmL").rotation.x=-.36+strike*.25
+		body.get_node("ArmR").rotation.x=-.72+strike*.65
 
 func tick(delta:float,direct_dir:Vector2,simulation:bool)->void:
 	elapsed+=delta

@@ -83,6 +83,10 @@ jobs:
           timeout 90 godot --headless -- --orders-test | tee orders-test.log
           grep -q ORDERS_PASS orders-test.log
           rm orders-test.log
+          LIBGL_ALWAYS_SOFTWARE=1 timeout 100 xvfb-run -a godot --audio-driver Dummy -- --visual-test 2>&1 | tee visual-test.log
+          grep -q VISUAL_PASS visual-test.log
+          if grep -E "^(SHADER ERROR|SCRIPT ERROR|ERROR):" visual-test.log; then exit 1; fi
+          rm visual-test.log
       - name: Export native Windows executable
         run: |
           mkdir -p build
@@ -91,7 +95,7 @@ jobs:
           file build/StrongholdArchitect3D.exe
       - uses: actions/upload-artifact@v4
         with:
-          name: Phase 9.3
+          name: Phase 10
           path: build/
           if-no-files-found: error
           retention-days: 30

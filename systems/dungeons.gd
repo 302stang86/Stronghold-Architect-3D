@@ -88,8 +88,8 @@ func layout(tier:int)->void:
 
 func build_chamber()->void:
 	chamber=Node3D.new();add_child(chamber);chamber.position.y=LEVEL_Y
-	var floor_mat:Material=residents.material("#5b5952")
-	var wall_mat:Material=residents.material("#827d70")
+	var floor_mat:Material=ground.mat("path")
+	var wall_mat:Material=ground.mat("stone")
 	var directions=[Vector2i(1,0),Vector2i(-1,0),Vector2i(0,1),Vector2i(0,-1)]
 	for c in open_cells:
 		var p:=point(c)

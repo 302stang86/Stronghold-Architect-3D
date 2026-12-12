@@ -1,5 +1,6 @@
 extends Node3D
 
+const Visuals=preload("res://systems/visuals.gd")
 const LAND_SIZE = 256
 var rng := RandomNumberGenerator.new()
 var materials := {}
@@ -36,11 +37,14 @@ func build(seed_value: int) -> void:
 		for z in range(-10,14,3):
 			box(Vector3(x,0.14,z),Vector3(1.5,0.25,2.5),"crop")
 	box(Vector3(40,0.05,1),Vector3(19,0.1,26),"dirt")
+	var forest:Array[Transform3D]=[]
 	for i in range(150):
 		var x := rng.randf_range(-120,120)
 		var z := rng.randf_range(-120,120)
 		if absf(x)<54 and absf(z)<46: continue
-		tree(Vector3(x,height(x,z),z),rng.randf_range(0.75,1.45))
+		var scale_value:=rng.randf_range(0.75,1.45)
+		forest.append(Transform3D(Basis.IDENTITY.scaled(Vector3.ONE*scale_value),Vector3(x,height(x,z),z)))
+	batch_forest(forest)
 	for i in range(24):
 		var x := rng.randf_range(-115,115)
 		var z := rng.randf_range(-115,115)
@@ -56,7 +60,8 @@ func height(x: float,z: float) -> float:
 	var blend := smoothstep(45,85,maxf(absf(x),absf(z)))
 	return ground_noise.get_noise_2d(x,z)*9.0*blend
 
-func mat(key: String) -> StandardMaterial3D:
+func mat(key: String) -> Material:
+	if Visuals.COLORS.has(key):return Visuals.surface(key)
 	if materials.has(key): return materials[key]
 	var colors := {"grass":Color("#657c43"),"dirt":Color("#8b7756"),"path":Color("#a79a77"),"stone":Color("#88877a"),"wood":Color("#60452c"),"roof":Color("#604238"),"leaf":Color("#355d32"),"crop":Color("#ac9e46"),"skin":Color("#c49370"),"blue":Color("#526a87"),"red":Color("#89483c"),"cloth":Color("#a29373")}
 	var m := StandardMaterial3D.new()
@@ -109,7 +114,7 @@ func tower(pos: Vector3) -> void:
 func house(pos: Vector3,size: Vector3,keep: bool) -> void:
 	var start:=get_child_count()
 	var h:=size.y
-	var key:="stone" if keep else "cloth"
+	var key:="stone" if keep else "plaster"
 	# Four walls with a genuine opening on the front.
 	for side in [-1,1]:
 		box(pos+Vector3(side*size.x/2,h/2,0),Vector3(0.45,h,size.z),key)
@@ -125,6 +130,13 @@ func house(pos: Vector3,size: Vector3,keep: bool) -> void:
 	for side in [-1,1]:
 		box(pos+Vector3(side*size.x/2,h*0.5,0),Vector3(0.5,0.15,size.z+0.1),"wood")
 	box(pos+Vector3(0,h*0.55,size.z/2+0.3),Vector3(size.x,0.18,0.18),"wood")
+	for side in [-1.0,1.0]:
+		for x in [-size.x*.33,size.x*.33]:
+			box(pos+Vector3(x,h*.62,side*(size.z*.5+.27)),Vector3(1.15,1.1,.08),"roof")
+			box(pos+Vector3(x,h*.62+.57,side*(size.z*.5+.32)),Vector3(1.4,.12,.22),"wood")
+		if not keep:
+			for x in [-size.x*.42,size.x*.42]:
+				box(pos+Vector3(x,h*.46,side*(size.z*.5+.28)),Vector3(.18,h*.9,.14),"wood")
 	register_siege_group(start,pos,"Keep" if keep else "House",size)
 
 func tree(pos: Vector3,s: float) -> void:
@@ -140,6 +152,31 @@ func tree(pos: Vector3,s: float) -> void:
 		canopy.height=3
 		canopy.radial_segments=8
 		add_mesh(canopy,pos+Vector3.UP*(3.0+i*1.35)*s,Vector3.ONE*s,"leaf")
+
+func batch_forest(trees:Array[Transform3D])->void:
+	var trunk:=CylinderMesh.new()
+	trunk.top_radius=.13
+	trunk.bottom_radius=.28
+	trunk.height=4
+	trunk.radial_segments=7
+	var canopy:=CylinderMesh.new()
+	canopy.top_radius=.06
+	canopy.bottom_radius=1.65
+	canopy.height=3.2
+	canopy.radial_segments=8
+	var trunks:Array[Transform3D]=[]
+	var crowns:Array[Transform3D]=[]
+	for tree_transform in trees:
+		trunks.append(tree_transform*Transform3D(Basis.IDENTITY,Vector3.UP*2))
+		for tier in 3:
+			var crown_scale:=1.0-float(tier)*.18
+			var crown_basis:=Basis(Vector3.UP,float(tier)*.35).scaled(Vector3(crown_scale,1.0,crown_scale))
+			crowns.append(tree_transform*Transform3D(crown_basis,Vector3.UP*(2.8+tier*1.15)))
+	var trunks_node:=Visuals.batch(self,trunk,mat("wood"),trunks)
+	trunks_node.name="ForestTrunks"
+	trunks_node.set_meta("tree_positions",trees)
+	var crowns_node:=Visuals.batch(self,canopy,mat("leaf"),crowns)
+	crowns_node.name="ForestCanopies"
 
 func person(pos: Vector3,index: int) -> void:
 	var root:=Node3D.new()
@@ -175,6 +212,7 @@ func terrain() -> void:
 			var d:=Vector3(x+step,height(x+step,z+step),z+step)
 			for p in [a,b,c,b,d,c]:
 				st.add_vertex(p)
+	st.index()
 	st.generate_normals()
 	add_mesh(st.commit(),Vector3.ZERO,Vector3.ONE,"grass")
 

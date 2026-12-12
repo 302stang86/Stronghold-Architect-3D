@@ -95,3 +95,8 @@ Building templates can be filtered by category. A rotating footprint appears dur
 Select soldiers and choose Line, Column, Wedge, or Box before issuing a move order. Attack move engages visible enemies en route. Shift-right-click open ground to add a waypoint, or hold Shift when confirming a destination from the command bar. Stop clears queued movement. Select a completed barracks and use Set rally point to send newly trained troops to that location.
 
 Idle workers cycles through residents with no active work order. Automatic builder assignment can be toggled in Build. Construction and repair priorities decide which sites receive free builders first, and existing crews stay on their assignments. Explicit worker counts override automatic staffing for that site. Saves retain queues, rally points, priorities, and the automatic builder setting.
+
+## Phase 10 — Graphics and performance
+The settlement and map editor use procedural masonry, timber, roof tiles, and terrain materials. Coastal and river water have moving surface detail. Buildings have pitched roofs and facade details, and residents use work poses for tasks. The settlement clock drives daylight, dusk, and night. Dungeons use their local lighting.
+
+Generated forests use instanced rendering. Resident geometry and materials are reused, and the graphics menu provides separate switches for dynamic shadows and detailed surfaces and atmosphere. Existing settlement saves and map files load into the updated presentation.

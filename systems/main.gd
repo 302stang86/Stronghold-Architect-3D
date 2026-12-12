@@ -9,6 +9,7 @@ var unit_signature:=[]
 var return_strategy:Button
 var direct_attack_button:Button
 var template_category:OptionButton
+var selection_ring_mesh:TorusMesh
 var placement_marker:MeshInstance3D
 var placement_material:StandardMaterial3D
 const BUILD_CATEGORIES={
@@ -162,7 +163,12 @@ var map_file: FileDialog
 var custom_map := {}
 var parked_camera := {}
 var camera: Camera3D
+const Visuals=preload("res://systems/visuals.gd")
 var sun: DirectionalLight3D
+var scene_environment:Environment
+var enhanced_detail:=true
+var last_light_time:=-1.0
+var last_dungeon_lighting:=false
 var ui: CanvasLayer
 var menu: Control
 var hud: Control
@@ -192,21 +198,19 @@ func _ready() -> void:
 	mouse_sensitivity=clampf(float(config.get_value("controls","mouse_sensitivity",.008)),.002,.02)
 	fullscreen=config.get_value("display","fullscreen",false)
 	high_quality=config.get_value("display","shadows",true)
+	enhanced_detail=config.get_value("display","enhanced_detail",true)
 	volume=config.get_value("audio","volume",0.8)
-	var env:=Environment.new()
-	env.background_mode=Environment.BG_COLOR
-	env.background_color=Color("#9aabbb")
-	env.ambient_light_source=Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color=Color("#e0e7e8")
-	env.ambient_light_energy=0.65
+	scene_environment=Environment.new()
+	scene_environment.background_mode=Environment.BG_COLOR
+	scene_environment.ambient_light_source=Environment.AMBIENT_SOURCE_COLOR
+	scene_environment.fog_light_energy=0.8
 	var we:=WorldEnvironment.new()
-	we.environment=env
+	we.environment=scene_environment
 	add_child(we)
 	sun=DirectionalLight3D.new()
-	sun.rotation_degrees=Vector3(-52,-32,0)
-	sun.light_color=Color("#fff0d9")
-	sun.light_energy=1.25
+	sun.directional_shadow_max_distance=130
 	add_child(sun)
+	update_world_light(true)
 	camera=Camera3D.new()
 	camera.fov=55
 	camera.far=650
@@ -249,6 +253,8 @@ func _ready() -> void:
 		call_deferred("economy_test")
 	elif "--military-test" in OS.get_cmdline_user_args():
 		call_deferred("military_test")
+	elif "--visual-test" in OS.get_cmdline_user_args():
+		call_deferred("visual_test")
 	elif "--orders-test" in OS.get_cmdline_user_args():
 		call_deferred("orders_test")
 	elif "--interface-test" in OS.get_cmdline_user_args():
@@ -284,10 +290,10 @@ func panel_at(x: float,y: float,w: float,h: float) -> PanelContainer:
 	p.position=Vector2(x,y)
 	p.custom_minimum_size=Vector2(w,h)
 	var style:=StyleBoxFlat.new()
-	style.bg_color=Color(0.055,0.085,0.075,0.96)
-	style.border_color=Color("#a48c5e")
+	style.bg_color=Color("#222620f5")
+	style.border_color=Color("#a68c61")
 	style.set_border_width_all(1)
-	style.set_corner_radius_all(8)
+	style.set_corner_radius_all(5)
 	style.content_margin_left=22
 	style.content_margin_right=22
 	style.content_margin_top=18
@@ -303,7 +309,7 @@ func make_menu() -> void:
 	menu.add_child(v)
 	label(v,"STRONGHOLD",38)
 	label(v,"ARCHITECT 3D",30)
-	label(v,"SETTLEMENT ORDERS  •  v0.93",14)
+	label(v,"VISUAL UPDATE  •  v1.00",14)
 	label(v,"Establish your medieval settlement.",17)
 	label(v,"World seed",16)
 	seed_input=LineEdit.new()
@@ -498,7 +504,7 @@ func inspect_hud_resident(id:int)->void:
 	show_resident()
 
 func make_settings() -> void:
-	settings_panel=panel_at(450,145,410,415)
+	settings_panel=panel_at(450,125,410,470)
 	var v:=VBoxContainer.new()
 	v.add_theme_constant_override("separation",12)
 	settings_panel.add_child(v)
@@ -513,6 +519,11 @@ func make_settings() -> void:
 	quality.button_pressed=high_quality
 	quality.toggled.connect(func(value): high_quality=value; apply_settings())
 	v.add_child(quality)
+	var details:=CheckButton.new()
+	details.text="Detailed surfaces and atmosphere"
+	details.button_pressed=enhanced_detail
+	details.toggled.connect(func(value):enhanced_detail=value;apply_settings())
+	v.add_child(details)
 	label(v,"Master volume",16)
 	var slider:=HSlider.new()
 	slider.min_value=0
@@ -527,12 +538,15 @@ func make_settings() -> void:
 
 func apply_settings() -> void:
 	sun.shadow_enabled=high_quality
+	Visuals.set_detail(enhanced_detail)
+	update_world_light(true)
 	if DisplayServer.get_name()!="headless":
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if fullscreen else DisplayServer.WINDOW_MODE_WINDOWED)
 	AudioServer.set_bus_volume_db(0,linear_to_db(maxf(volume,0.001)))
 	AudioServer.set_bus_mute(0,volume==0)
 	config.set_value("display","fullscreen",fullscreen)
 	config.set_value("display","shadows",high_quality)
+	config.set_value("display","enhanced_detail",enhanced_detail)
 	config.set_value("audio","volume",volume)
 	config.save(SETTINGS)
 
@@ -674,6 +688,35 @@ func read_valid(snapshot: ConfigFile,path: String) -> bool:
 
 func numeric(value: Variant) -> bool:
 	return (value is float or value is int) and is_finite(float(value))
+
+func update_world_light(force:bool=false)->void:
+	var underground:bool=is_instance_valid(dungeons) and dungeons.active>=0
+	var daytime:=200.0 if editor_active else fposmod(day_seconds,600.0)
+	if not force and underground==last_dungeon_lighting and absf(daytime-last_light_time)<0.6:
+		return
+	last_light_time=daytime
+	last_dungeon_lighting=underground
+	sun.visible=not underground
+	if underground:
+		scene_environment.background_color=Color("#161816")
+		scene_environment.ambient_light_color=Color("#a1a9a6")
+		scene_environment.ambient_light_energy=.40
+		scene_environment.fog_enabled=false
+		return
+	var phase:float=daytime/600.0
+	var elevation:=sin((phase-.25)*TAU)
+	var daylight:=smoothstep(-.19,.34,elevation)
+	var twilight:=1.0-smoothstep(.04,.45,absf(elevation))
+	var sky:=Color("#28364f").lerp(Color("#a8bccc"),daylight).lerp(Color("#c79a7a"),twilight*.28)
+	scene_environment.background_color=sky
+	scene_environment.ambient_light_color=Color("#a5b5dd").lerp(Color("#f0eadb"),daylight)
+	scene_environment.ambient_light_energy=lerpf(.47,.68,daylight)
+	scene_environment.fog_enabled=enhanced_detail
+	scene_environment.fog_light_color=sky
+	scene_environment.fog_density=lerpf(.0017,.0011,daylight)
+	sun.rotation_degrees=Vector3(-lerpf(18,70,maxf(0.0,elevation)),-85.0+phase*220.0,0)
+	sun.light_color=Color("#afc3ff").lerp(Color("#fff2d5"),daylight).lerp(Color("#ffb473"),twilight*.20)
+	sun.light_energy=lerpf(.19,1.21,daylight)
 
 func clock_text() -> String:
 	var day:=int(day_seconds/600)+1
@@ -868,6 +911,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				feedback("Select a resident, then press %s to take control and attack."%direct_key,false)
 
 func _process(delta: float) -> void:
+	update_world_light()
 	refresh_placement_marker()
 	if is_instance_valid(dungeons) and dungeons.active>=0:
 		process_dungeon(delta);return
@@ -911,8 +955,14 @@ func _process(delta: float) -> void:
 			var a:Node3D=residents.actors[i]
 			var ring:=a.get_node_or_null("Selection")
 			if i in gameplay.selected_ids and ring==null:
-				var mesh:=TorusMesh.new();mesh.inner_radius=.45;mesh.outer_radius=.53
-				ring=residents.mesh(a,mesh,Vector3(0,.05,0),residents.material("#a7df76"));ring.name="Selection"
+				if selection_ring_mesh==null:
+					selection_ring_mesh=TorusMesh.new()
+					selection_ring_mesh.inner_radius=.45
+					selection_ring_mesh.outer_radius=.53
+					selection_ring_mesh.rings=12
+					selection_ring_mesh.ring_segments=8
+				ring=residents.mesh(a,selection_ring_mesh,Vector3(0,.05,0),residents.material("#a7df76"));ring.name="Selection"
+				ring.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			elif i not in gameplay.selected_ids and ring!=null:ring.queue_free()
 	if gameplay_panel.visible and site_idx>=0:refresh_site()
 	if kingdom_panel.visible:refresh_kingdom()
@@ -926,7 +976,8 @@ func _process(delta: float) -> void:
 func smoke_test() -> void:
 	assert(is_instance_valid(world))
 	assert(world.get_node_or_null("Resident_09")!=null)
-	assert(world.get_child_count()>300)
+	assert(world.get_node("ForestCanopies").multimesh.instance_count>100)
+	assert(world.siege_groups.size()>=12)
 	new_world(123)
 	assert(current_seed==123)
 	save_path="user://smoke_test.cfg"
@@ -2673,4 +2724,53 @@ func orders_test()->void:
 	military.tick(.05)
 	assert(military.enemies[0].health<enemy_health)
 	print("ORDERS_PASS")
+	get_tree().quit()
+
+func visual_test()->void:
+	new_world(42)
+	resume()
+	paused=true
+	day_seconds=300
+	update_world_light(true)
+	var noon:=sun.light_energy
+	assert(noon>1.0 and world.get_node("ForestCanopies").multimesh.instance_count>100)
+	for i in range(residents.profiles.size(),75):
+		assert(residents.recruit())
+	assert(residents.actors.size()==75)
+	focus=Vector3(0,0,8)
+	distance=42
+	update_camera()
+	for i in 4:
+		await get_tree().process_frame
+	day_seconds=30
+	update_world_light(true)
+	assert(sun.light_energy<noon*.5)
+	var coastal:Node3D=MapEditor.new()
+	add_child(coastal)
+	coastal.configure(42,256,"Coastal")
+	coastal.build_map()
+	install_custom_map(coastal.snapshot())
+	coastal.queue_free()
+	assert(world.generated.get_node("NaturalWater").material_override.shader==Visuals.WATER)
+	focus=Vector3(87,0,0)
+	distance=85
+	day_seconds=300
+	update_camera()
+	for i in 4:
+		await get_tree().process_frame
+	Visuals.set_detail(false)
+	assert(not world.terrain_node.material_override.get_shader_parameter("detailed"))
+	Visuals.set_detail(true)
+	dungeons.discover(0)
+	open_dungeon_panel()
+	dungeon_choice.select(0)
+	enter_dungeon()
+	update_world_light(true)
+	assert(not sun.visible and not scene_environment.fog_enabled)
+	for i in 4:
+		await get_tree().process_frame
+	leave_dungeon(false)
+	update_world_light(true)
+	assert(sun.visible)
+	print("VISUAL_PASS")
 	get_tree().quit()

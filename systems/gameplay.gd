@@ -151,19 +151,28 @@ func render_site(s:Dictionary)->Node3D:
 				var arm:Node3D=residents.box(a,Vector3(0,2.3,0),Vector3(.4,.4,5 if s.kind=="Trebuchet" else 3.6),mat);arm.rotation.x=-.55
 				residents.ball(a,Vector3(0,3.4,1.3),.55,residents.material("#66625a"))
 		elif s.complete and s.kind=="Wall section":
-			var wall:MeshInstance3D=residents.box(a,Vector3(0,1.8,0),Vector3(7,3.6,1.2),residents.material("#a6a39a"));wall.create_convex_collision()
+			var wall:MeshInstance3D=residents.box(a,Vector3(0,1.8,0),Vector3(7,3.6,1.2),ground.mat("stone"));wall.create_convex_collision()
 		elif s.complete and s.kind=="Gatehouse":
 			for side in [-1,1]:
-				var post:MeshInstance3D=residents.box(a,Vector3(side*2.6,2,0),Vector3(2.0,4,2),residents.material("#a6a39a"));post.create_convex_collision()
+				var post:MeshInstance3D=residents.box(a,Vector3(side*2.6,2,0),Vector3(2.0,4,2),ground.mat("stone"));post.create_convex_collision()
 			residents.box(a,Vector3(0,4,0),Vector3(7,1,2),mat)
 		elif s.complete and s.kind=="Watchtower":
-			var tower:MeshInstance3D=residents.box(a,Vector3(0,3,0),Vector3(4,6,4),residents.material("#a6a39a"));tower.create_convex_collision()
+			var tower:MeshInstance3D=residents.box(a,Vector3(0,3,0),Vector3(4,6,4),ground.mat("stone"));tower.create_convex_collision()
 			residents.box(a,Vector3(0,6,0),Vector3(5,.6,5),mat)
 		elif s.complete:
-			var shell:MeshInstance3D=residents.box(a,Vector3(0,1.5,0),Vector3(6,3,5),residents.material("#b2a28a"))
+			var featured_stone:bool=s.kind in ["Keep","Barracks","Blacksmith","Smelter"]
+			var shell:MeshInstance3D=residents.box(a,Vector3(0,1.5,0),Vector3(6,3,5),ground.mat("stone" if featured_stone else "plaster"))
 			shell.create_convex_collision()
-			var roof:Node3D=residents.box(a,Vector3(0,3.2,0),Vector3(7,.6,6),residents.material("#6a4433"))
-			roof.rotation.y=0
+			for side in [-1.0,1.0]:
+				var roof:Node3D=residents.box(a,Vector3(0,3.61,side*1.48),Vector3(7,.22,3.4),ground.mat("roof"))
+				roof.rotation.x=side*.43
+				for x in [-1.9,1.9]:
+					residents.box(a,Vector3(x,1.89,side*2.56),Vector3(.72,.75,.10),residents.material("#302b27"))
+					residents.box(a,Vector3(x,1.48,side*2.60),Vector3(.98,.13,.29),ground.mat("wood"))
+			if s.kind in ["House","Blacksmith","Smelter","Kitchen"]:
+				residents.box(a,Vector3(2.0,3.85,-1.25),Vector3(.75,2,.75),ground.mat("stone"))
+			if s.kind=="Barracks":
+				residents.box(a,Vector3(0,2.2,2.63),Vector3(.9,.94,.08),residents.material("#663e3c"))
 			residents.box(a,Vector3(0,1,2.53),Vector3(1.4,2,.1),residents.material("#533b28"))
 		else:
 			for side in [-1,1]:residents.box(a,Vector3(side*3,.8,0),Vector3(.18,1.6,5),mat)
@@ -437,6 +446,7 @@ func tick(dt:float)->void:
 		if not role_matches(residents.profiles[i],required_role(s)):
 			jobs.erase(i);continue
 		if not approach(i,work_point(s),dt):continue
+		residents.animate_work(i,s.kind)
 		if s.get("repair",false):
 			s.health=minf(max_health(s.kind),s.health+dt*12)
 			if s.health>=max_health(s.kind):

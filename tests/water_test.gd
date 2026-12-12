@@ -22,9 +22,12 @@ func _initialize() -> void:
 	m.configure(42,256,"Coastal")
 	m.rebuild()
 	assert(m.generated.has_node("NaturalWater"))
-	for child in m.generated.get_children():
-		if child is MeshInstance3D and child.name!="NaturalWater":
-			assert(m.height(child.position.x,child.position.z)>=2.2)
+	var trunks:MultiMeshInstance3D=m.generated.get_node("ForestTrunks")
+	var tree_transforms:Array=trunks.get_meta("tree_positions")
+	assert(not tree_transforms.is_empty())
+	for transform in tree_transforms:
+		var tree:Vector3=transform.origin
+		assert(m.height(tree.x,tree.z)>=2.2)
 	var saved:Dictionary=m.snapshot()
 	m.restore(saved)
 	assert(m.height(120,0)<0)
