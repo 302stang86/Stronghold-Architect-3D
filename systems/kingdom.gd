@@ -85,7 +85,7 @@ func tick(dt:float)->void:
 				for id in m.ids:
 					var p:Dictionary=residents.profiles[id]
 					p.health=maxf(0,p.health-(18.0 if victory else 65.0))
-				if victory:r.owner="Home";r.relation="Neutral"
+				if victory:r.owner="Home";r.relation="Neutral";r.claimed_by="conquest"
 				notice=("Captured " if victory else "Defeated at ")+r.name+"; army returning."
 				m.kind="Return";m.time=35.0;continue
 			"Return":
@@ -94,7 +94,7 @@ func tick(dt:float)->void:
 					if residents.profiles[id].health>0:residents.actors[id].show()
 				notice="Army returned from "+r.name
 			"Outpost":
-				r.owner="Home";r.timer=90.0;notice="Outpost established at "+r.name
+				r.owner="Home";r.timer=90.0;r.claimed_by="outpost";notice="Outpost established at "+r.name
 			_:
 				# Wait at the home storage if full; no cargo is lost.
 				m.amount-=economy.produce(m.good,m.amount)
@@ -111,6 +111,7 @@ static func valid(d:Variant)->bool:
 	if d.regions.size()<7 or d.regions.size()>13 or d.missions.size()>40:return false
 	for r in d.regions:
 		if not r is Dictionary or not r.get("name") is String or not r.get("pos") is Vector2 or not r.pos.is_finite() or r.get("owner") not in ["Home","Neutral","Rival"] or r.get("relation") not in ["Neutral","Allied"] or r.get("good") not in GOODS:return false
+		if r.get("claimed_by","") not in ["","outpost","conquest"]:return false
 		for k in ["defense","timer"]:
 			if not (r.get(k) is int or r.get(k) is float) or not is_finite(float(r[k])):return false
 	var used:Array=[]

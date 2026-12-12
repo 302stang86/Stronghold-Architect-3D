@@ -175,6 +175,10 @@ var scenario_menu:Control
 var scenario_selection:OptionButton
 var scenario_difficulty:OptionButton
 var scenario_description:Label
+var scenario_record_label:Label
+var scenario_next_button:Button
+var scenario_records:Dictionary={}
+var scenario_record_path:=SETTINGS
 var objective_panel:Control
 var objective_title:Label
 var objective_detail:Label
@@ -221,6 +225,7 @@ var volume := 0.8
 
 func _ready() -> void:
 	config.load(SETTINGS)
+	scenario_records=Scenarios.read_records(config.get_value("scenarios","best_difficulty",{}))
 	controls_config.load_config(config)
 	mouse_sensitivity=clampf(float(config.get_value("controls","mouse_sensitivity",.008)),.002,.02)
 	var previous_slot:int=clampi(int(config.get_value("saves","manual_slot",0)),0,2)
@@ -645,11 +650,12 @@ func inspect_hud_resident(id:int)->void:
 	show_resident()
 
 func make_scenario_menu()->void:
-	scenario_menu=panel_at(28,34,475,420)
+	scenario_menu=panel_at(28,34,475,525)
 	var column:=VBoxContainer.new()
 	column.add_theme_constant_override("separation",10)
 	scenario_menu.add_child(column)
 	label(column,"Scenarios",26)
+	scenario_record_label=label(column,"",15)
 	var names:Array=[]
 	for entry in Scenarios.CATALOG.values():names.append(entry.title)
 	scenario_selection=choice(column,names)
@@ -660,7 +666,8 @@ func make_scenario_menu()->void:
 	label(column,"Difficulty",14)
 	scenario_difficulty=choice(column,Gameplay.DIFFICULTIES)
 	scenario_difficulty.item_selected.connect(func(_index):describe_scenario())
-	button(column,"Start scenario",start_selected_scenario)
+	button(column,"Start selected scenario",start_selected_scenario)
+	scenario_next_button=button(column,"Select next unfinished",choose_next_scenario)
 	button(column,"Back",func():scenario_menu.hide();menu.show())
 	scenario_menu.hide()
 
@@ -676,6 +683,12 @@ func make_scenario_menu()->void:
 
 func open_scenario_menu()->void:
 	scenario_difficulty.select(difficulty_picker.selected)
+	scenario_record_label.text="%d of %d scenarios complete"%[scenario_records.size(),Scenarios.CATALOG.size()]
+	for i in scenario_selection.item_count:
+		var key:String=Scenarios.CATALOG.keys()[i]
+		var suffix:=" • Complete" if scenario_records.has(key) else ""
+		scenario_selection.set_item_text(i,Scenarios.CATALOG[key].title+suffix)
+	scenario_next_button.disabled=Scenarios.next_unfinished(scenario_records).is_empty()
 	describe_scenario()
 	menu.hide()
 	scenario_menu.show()
@@ -691,7 +704,27 @@ func describe_scenario()->void:
 		description+="\nTier %d. Dungeon guardians are active at every difficulty."%tier
 	elif key=="siege":
 		description+="\nThe scripted siege runs at every difficulty."
+	if scenario_records.has(key):
+		description+="\nBest completion: "+Gameplay.DIFFICULTIES[scenario_records[key]]
 	scenario_description.text=description
+
+func choose_next_scenario()->void:
+	var next:=Scenarios.next_unfinished(scenario_records)
+	if not next.is_empty():
+		scenario_selection.select(Scenarios.CATALOG.keys().find(next))
+		describe_scenario()
+
+func save_scenario_result()->void:
+	if scenario==null or scenario.result!="won":
+		return
+	if Scenarios.record_win(scenario_records,scenario.id,gameplay.difficulty):
+		if scenario_record_path==SETTINGS:
+			config.set_value("scenarios","best_difficulty",scenario_records)
+			config.save(SETTINGS)
+		else:
+			var record:=ConfigFile.new()
+			record.set_value("scenarios","best_difficulty",scenario_records)
+			record.save(scenario_record_path)
 
 func start_selected_scenario()->void:
 	var key:String=Scenarios.CATALOG.keys()[scenario_selection.selected]
@@ -742,6 +775,8 @@ func refresh_objectives()->void:
 	objective_panel.visible=scenario!=null and not objectives_hidden and not direct_mode and not kingdom_panel.visible
 	if scenario==null:return
 	objective_title.text=scenario.title()
+	if scenario.result=="active":
+		objective_title.text+=" · %d/%d"%[scenario.step+1,Scenarios.STEPS[scenario.id]]
 	objective_detail.text=scenario.instructions(gameplay.difficulty)
 	siege_start_button.visible=scenario.id=="siege" and scenario.step==0 and scenario.result=="active"
 
@@ -917,6 +952,7 @@ func load_game(source:String="") -> void:
 	if snapshot.get_value("settlement","version")>=12:
 		scenario=Scenarios.new()
 		scenario.restore(snapshot.get_value("settlement","scenario"))
+		save_scenario_result()
 	day_seconds=float(snapshot.get_value("settlement","day_seconds"))
 	focus=snapshot.get_value("camera","focus")
 	yaw=float(snapshot.get_value("camera","yaw"))
@@ -1226,9 +1262,11 @@ func _process(delta: float) -> void:
 		military.tick(delta*speed)
 		if kingdom!=null:kingdom.tick(delta*speed)
 		if scenario!=null:
-			var guide_active:bool=scenario.id=="guided" and scenario.result=="active"
+			var was_active:bool=scenario.result=="active"
 			scenario.tick(gameplay,residents,military,kingdom)
-			if guide_active and scenario.result=="won" and gameplay.difficulty>0:
+			if was_active and scenario.result=="won":
+				save_scenario_result()
+			if was_active and scenario.id=="guided" and scenario.result=="won" and gameplay.difficulty>0:
 				military.auto_raids=true
 				military.next_raid=military.raid_interval
 		if direct_mode and residents.profiles[residents.controlled].health<=0:end_direct()
@@ -2690,6 +2728,7 @@ func leave_dungeon(bank:bool)->void:
 		var has_final_cache:bool=not dungeons.gear.is_empty()
 		var survived:bool=dungeons.party.any(func(id):return residents.profiles[id].health>0)
 		scenario.dungeon_return(has_final_cache,bank and survived)
+		save_scenario_result()
 	var report:String=dungeons.finish(bank)
 	for child in dungeon_hidden:
 		if is_instance_valid(child):child.show()
@@ -3249,6 +3288,9 @@ func reliability_test()->void:
 	get_tree().quit()
 
 func scenario_test()->void:
+	scenario_record_path="user://scenario-record-test.cfg"
+	scenario_records.clear()
+	assert(Scenarios.next_unfinished(scenario_records)=="guided")
 	open_scenario_menu()
 	assert(scenario_menu.visible and not menu.visible)
 	scenario_selection.select(0)
@@ -3278,6 +3320,12 @@ func scenario_test()->void:
 	assert(save_game(path))
 	load_game(path)
 	assert(scenario.result=="won")
+	assert(scenario_records.guided==0)
+	var local_records:=ConfigFile.new()
+	assert(local_records.load(scenario_record_path)==OK)
+	assert(Scenarios.read_records(local_records.get_value("scenarios","best_difficulty"))==scenario_records)
+	assert(Scenarios.next_unfinished(scenario_records)=="siege")
+	assert(not Scenarios.record_win(scenario_records,"guided",0))
 
 	setup_scenario("siege",3)
 	assert(siege_start_button.visible and military.soldiers().size()==4)
@@ -3321,5 +3369,6 @@ func scenario_test()->void:
 	scenario.tick(gameplay,residents,military,kingdom)
 	assert(scenario.result=="won")
 	for suffix in ["",".bak",".tmp",".bak.tmp"]:DirAccess.remove_absolute(path+suffix)
+	DirAccess.remove_absolute(scenario_record_path)
 	print("SCENARIOS_PASS")
 	get_tree().quit()

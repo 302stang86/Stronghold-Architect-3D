@@ -77,7 +77,7 @@ func tick(gameplay:Node3D,residents:Node3D,military:Node3D,kingdom:RefCounted)->
 					if kingdom.regions.any(func(region):return region.relation=="Allied"):
 						advance()
 				1:
-					if kingdom.regions.slice(1).any(func(region):return region.owner=="Home"):
+					if kingdom.regions.slice(1).any(func(region):return region.owner=="Home" and region.get("claimed_by","")=="outpost"):
 						advance()
 				2:
 					if kingdom.completed_trades>0:
@@ -118,3 +118,25 @@ func instructions(difficulty:int)->String:
 				"Buy or sell goods through the Kingdom map. Wait for the caravan delivery."
 			][step]
 	return ""
+
+
+static func read_records(raw:Variant)->Dictionary:
+	var valid_records:Dictionary={}
+	if not raw is Dictionary:return valid_records
+	for key in CATALOG:
+		var difficulty:Variant=raw.get(key)
+		if difficulty is int and difficulty>=0 and difficulty<=3:
+			valid_records[key]=difficulty
+	return valid_records
+
+static func next_unfinished(records:Dictionary)->String:
+	for key in CATALOG:
+		if not records.has(key):
+			return key
+	return ""
+
+static func record_win(records:Dictionary,key:String,difficulty:int)->bool:
+	if not CATALOG.has(key) or difficulty<0 or difficulty>3 or difficulty<=records.get(key,-1):
+		return false
+	records[key]=difficulty
+	return true
