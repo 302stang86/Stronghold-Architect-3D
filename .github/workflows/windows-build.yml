@@ -92,6 +92,9 @@ jobs:
           timeout 90 godot --headless -- --field-build-test | tee field-build-test.log
           grep -q FIELD_BUILD_PASS field-build-test.log
           rm field-build-test.log
+          timeout 90 godot --headless -- --continuity-test | tee continuity-test.log
+          grep -q CONTINUITY_PASS continuity-test.log
+          rm continuity-test.log
           LIBGL_ALWAYS_SOFTWARE=1 timeout 100 xvfb-run -a godot --audio-driver Dummy -- --visual-test 2>&1 | tee visual-test.log
           grep -q VISUAL_PASS visual-test.log
           if grep -E "^(SHADER ERROR|SCRIPT ERROR|ERROR):" visual-test.log; then exit 1; fi
@@ -106,7 +109,7 @@ jobs:
           cp docs/FIELD-TEST.txt build/FIELD-TEST.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Phase 15
+          name: Phase 20
           path: build/
           if-no-files-found: error
           retention-days: 30

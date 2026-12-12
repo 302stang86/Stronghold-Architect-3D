@@ -1,8 +1,8 @@
 STRONGHOLD ARCHITECT 3D
-Phase 15 Windows field test
+Phase 20 Windows field test
 
-Extract Phase 15.zip and run StrongholdArchitect3D.exe. The main menu
-should say Phase 15. Use an empty save slot for test settlements.
+Extract Phase 20.zip and run StrongholdArchitect3D.exe. The main menu
+should say Phase 20. Use an empty save slot for test settlements.
 
 1. Launch and view
    Open Settings and try Performance, Balanced, and High detail.
@@ -42,3 +42,12 @@ If something fails, send the scenario or seed, what you clicked or
 pressed, what happened, and a screenshot if useful. After returning
 to the menu, open Settings > Field test information and click Copy report
 to include the build version, graphics options, and last gameplay FPS.
+
+7. Phase 16–20 checks
+   Select a soldier, click Patrol, and choose two clear ground points.
+   Follow the route on the minimap, then check that Stop ends the patrol.
+   Click a working site and pause it. Workers should hold the assignment
+   and workers already carrying cargo should still deliver. Resume work.
+   In the Kingdom inspector, buy 35 units and watch the mission board.
+   In a dungeon, open a chest, abandon with confirmation, and reenter.
+   Recover the same cache and use the entrance to bank it once.

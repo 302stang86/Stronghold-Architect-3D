@@ -113,3 +113,6 @@ Choose Scenarios from the main menu. First Settlement teaches housing, construct
 Phase 13 adds Shift sprint, stamina meters, and nearby interactions in direct control. The Character defaults are now Q/R to rotate and E to interact, matching dungeon interaction.
 Phase 14 adds local scenario completion and best-difficulty records. Every scenario remains playable independently.
 Phase 15 adds Performance, Balanced, and High detail presets plus a copyable field-test report. The Windows ZIP includes START-HERE.txt and FIELD-TEST.txt.
+
+## Phases 16–20
+Phase 16 adds two-point soldier patrols and selected-unit movement routes on the minimap. Phase 17 adds the resource capacity and inbound ledger, linked camp inspections, and site work pause/resume. Phase 18 adds variable caravan trade quantities and a kingdom-wide mission board. Phase 19 adds an expedition ledger and makes unbanked dungeon chests recoverable after abandonment. Phase 20 refreshes the Windows release and field-test checklist, and reduces repeated inspector and military work per frame.

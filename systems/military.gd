@@ -252,12 +252,13 @@ func enemy_move(i:int,dest:Vector2,dt:float)->void:
 func tick(dt:float)->void:
 	elapsed+=dt
 	for key in cooldowns.keys():cooldowns[key]=maxf(0,cooldowns[key]-dt)
+	var garrison:=soldiers()
 	for key in orders.keys():
-		if key not in soldiers():orders.erase(key)
+		if key not in garrison:orders.erase(key)
 	if enemies.is_empty() and auto_raids:
 		next_raid=maxf(0,next_raid-dt)
 		if next_raid<=0:spawn_raid()
-	for i in soldiers():
+	for i in garrison:
 		if i==residents.controlled:continue
 		var a:Node3D=residents.actors[i]
 		var p:Dictionary=residents.profiles[i]
@@ -363,7 +364,7 @@ static func valid(d:Variant)->bool:
 		var o=d.orders[i]
 		if not o is Dictionary or o.get("kind") not in ["Hold","Defend","Rally","Attack move","Patrol route"] or not o.get("point") is Vector2 or not o.point.is_finite() or o.point.length()>730:return false
 		if o.kind=="Patrol route":
-			if not o.get("route") is Array or o.route.size()!=2 or o.get("leg") not in [0,1] or not o.get("missed") is int or o.missed not in [0,1]:return false
+			if not o.get("route") is Array or o.route.size()!=2 or not o.get("leg") is int or o.leg not in [0,1] or not o.get("missed") is int or o.missed not in [0,1]:return false
 			for point in o.route:
 				if not point is Vector2 or not point.is_finite() or point.length()>730:return false
 			if o.point!=o.route[o.leg]:return false

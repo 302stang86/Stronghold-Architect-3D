@@ -228,7 +228,9 @@ var current_seed := 42
 var clock_label: Label
 var config := ConfigFile.new()
 var fullscreen := false
-const FIELD_BUILD="Phase 15 • v1.50"
+const FIELD_BUILD="Phase 20 • v2.00"
+var inspector_refresh_due:=0.0
+var dungeon_pause_before_retreat:=false
 var high_quality := true
 var graphics_picker:OptionButton
 var shadows_check:CheckButton
@@ -305,6 +307,8 @@ func _ready() -> void:
 		call_deferred("economy_test")
 	elif "--military-test" in OS.get_cmdline_user_args():
 		call_deferred("military_test")
+	elif "--continuity-test" in OS.get_cmdline_user_args():
+		call_deferred("continuity_test")
 	elif "--field-build-test" in OS.get_cmdline_user_args():
 		call_deferred("field_build_test")
 	elif "--scenario-test" in OS.get_cmdline_user_args():
@@ -1363,7 +1367,11 @@ func _process(delta: float) -> void:
 	military_alert.text=military.message if military.enemies.size()>0 else ("Next raid: %.0f s"%military.next_raid if military.auto_raids else "Automatic raids disabled")
 	if military_panel.visible:
 		refresh_military_stats();refresh_training()
-	if economy_panel.visible: refresh_economy()
+	inspector_refresh_due-=delta
+	if inspector_refresh_due<=0.0:
+		inspector_refresh_due=.2
+		if economy_panel.visible:refresh_economy()
+		if gameplay_panel.visible and site_idx>=0:refresh_site()
 	if construction_panel.visible: construction_resources.text="Wood %d  |  Stone %d  |  Gold %d"%[construction.wood,construction.stone,construction.gold]
 	resource_bar.text="Wood %d   Stone %d   Gold %d   Food %d   Iron %d   Population %d/%d"%[construction.wood,construction.stone,construction.gold,economy.amount("food"),economy.amount("iron"),economy.living(),economy.housing()]
 	if is_instance_valid(gameplay):
@@ -1380,7 +1388,6 @@ func _process(delta: float) -> void:
 				ring=residents.mesh(a,selection_ring_mesh,Vector3(0,.05,0),residents.material("#a7df76"));ring.name="Selection"
 				ring.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			elif i not in gameplay.selected_ids and ring!=null:ring.queue_free()
-	if gameplay_panel.visible and site_idx>=0:refresh_site()
 	if kingdom_panel.visible:refresh_kingdom()
 	if is_instance_valid(gameplay) and military.enemies.is_empty():
 		if economy.amount("food")<economy.living()*2:
@@ -2350,6 +2357,7 @@ func make_gameplay()->void:
 		if site_idx>=0 and gameplay.sites[site_idx].kind=="Farmland":gameplay.sites[site_idx].crop=site_crop.get_item_text(i))
 	site_troop=choice(v,Military.CLASSES)
 	site_count=spin(v,"Quantity / workers",0,10,1,1)
+	site_troop.item_selected.connect(func(_index):refresh_site())
 	construction_priority=choice(v,["Low priority","Normal priority","High priority"])
 	construction_priority.item_selected.connect(func(priority):gameplay.sites[site_idx].priority=priority)
 	barracks_rally=button(v,"Set rally point",func():
@@ -2763,7 +2771,11 @@ func make_dungeons()->void:
 	retreat.confirmed.connect(func():
 		if dungeons.active>=0:leave_dungeon(false))
 	add_child(retreat)
-	button(row,"Abandon expedition",func():retreat.popup_centered())
+	retreat.canceled.connect(func():dungeon_paused=dungeon_pause_before_retreat)
+	button(row,"Abandon expedition",func():
+		dungeon_pause_before_retreat=dungeon_paused
+		dungeon_paused=true
+		retreat.popup_centered())
 	label(dh,"Stamina • Hold Shift to sprint",13)
 	dungeon_stamina_meter=make_stamina_meter(dh)
 	dungeon_hud.hide()
@@ -3549,7 +3561,7 @@ func field_build_test()->void:
 	assert(graphics_picker.selected==2 and shadows_check.button_pressed)
 	setup_scenario("siege",1)
 	var report:=diagnostic_text()
-	assert(report.contains("Phase 15") and report.contains("Hold the Keep") and report.contains("Seed: 42"))
+	assert(report.contains("Phase 20") and report.contains("Hold the Keep") and report.contains("Seed: 42"))
 	assert(report.contains("Shadows: On | Surface detail: On"))
 	start_direct()
 	for i in 4:await get_tree().process_frame
@@ -3561,4 +3573,79 @@ func field_build_test()->void:
 	enhanced_detail=original_detail
 	show_graphics_preferences()
 	print("FIELD_BUILD_PASS")
+	get_tree().quit()
+
+func continuity_test()->void:
+	new_world(42)
+	resume()
+	paused=true
+	military.auto_raids=false
+	var soldier:int=military.soldiers()[0]
+	var actor:Node3D=residents.actors[soldier]
+	var first:=Vector2(50,53)
+	var second:=Vector2(62,53)
+	actor.position=Vector3(first.x,world.height(first.x,first.y),first.y)
+	gameplay.selected_ids=[soldier]
+	military.patrol([soldier],first,second)
+	military.tick(.05)
+	assert(military.orders[soldier].point==second)
+	actor.position=Vector3(second.x,world.height(second.x,second.y),second.y)
+	military.tick(.05)
+	assert(military.orders[soldier].point==first)
+	var farm:int=gameplay.first_site("Farmland")
+	var worker:=-1
+	for id in gameplay.jobs:
+		if gameplay.jobs[id].site==farm:worker=id;break
+	assert(worker>=0)
+	open_site(farm)
+	assert(site_pause.visible)
+	site_pause.pressed.emit()
+	assert(gameplay.sites[farm].work_paused)
+	var previous:float=gameplay.jobs[worker].timer
+	gameplay.tick(.5)
+	assert(gameplay.jobs[worker].timer==previous)
+	assert(gameplay.job_status(worker)=="Site work paused")
+	var camp:int=gameplay.add_site("Lumber camp",Vector2(58,35),true)
+	open_site(camp)
+	assert(gameplay.assigned_site(camp)!=camp and gameplay_details.text.contains("Linked deposit"))
+
+	assert(kingdom.negotiate(2)=="")
+	var gold:int=economy.amount("gold")
+	var wood:int=economy.amount("wood")
+	assert(kingdom.trade(2,"wood",true,35)=="")
+	assert(economy.amount("gold")==gold-kingdom.trade_price("wood",35,true))
+	open_kingdom()
+	assert(kingdom_mission_board.item_count==1 and kingdom_mission_board.get_item_text(0).contains("35 wood"))
+	for i in 3:await get_tree().process_frame
+	assert(kingdom_panel.get_rect().end.x<=1280 and kingdom_panel.get_rect().end.y<=720)
+	assert(kingdom.trade(2,"wood",true,200)!="")
+	var path:="user://continuity-test.cfg"
+	assert(save_game(path))
+	load_game(path)
+	assert(military.orders[soldier].route==[first,second] and gameplay.sites[farm].work_paused)
+	assert(kingdom.missions[0].amount==35)
+	kingdom.tick(31)
+	assert(economy.amount("wood")==wood+35)
+
+	dungeons.discover(0)
+	open_dungeon_panel()
+	dungeon_choice.select(0)
+	enter_dungeon()
+	assert(dungeons.active==0)
+	var chest:Node3D=dungeons.chamber.get_node("Chest1")
+	dungeons.damage_foe(dungeons.foes[0],2000)
+	dungeons.members[dungeons.leader].position=chest.position
+	assert(dungeons.interact().contains("Chest looted") and 1 in dungeons.records[0].opened)
+	leave_dungeon(false)
+	assert(1 not in dungeons.records[0].opened and 1 in dungeons.records[0].defeated)
+	assert(dungeons.records[0].retreats==1)
+	open_dungeon_panel()
+	enter_dungeon()
+	chest=dungeons.chamber.get_node("Chest1")
+	dungeons.members[dungeons.leader].position=chest.position
+	assert(dungeons.interact().contains("Chest looted"))
+	leave_dungeon(true)
+	assert(1 in dungeons.records[0].opened and dungeons.records[0].recovered_gold==12)
+	for suffix in ["",".bak",".tmp",".bak.tmp"]:DirAccess.remove_absolute(path+suffix)
+	print("CONTINUITY_PASS")
 	get_tree().quit()

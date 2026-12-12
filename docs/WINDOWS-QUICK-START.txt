@@ -1,5 +1,5 @@
 STRONGHOLD ARCHITECT 3D
-Phase 15 field test • Windows x64
+Phase 20 field test • Windows x64
 
 Extract the entire ZIP, then run StrongholdArchitect3D.exe.
 
