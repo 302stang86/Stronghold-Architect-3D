@@ -20,6 +20,9 @@ var difficulty:=1
 var message:="Select a building or resource to assign residents."
 var selected_ids:Array=[]
 var move_orders:Dictionary={}
+var move_queue:Dictionary={}
+var auto_builders:=true
+var staffing_timer:=0.0
 var rng:=RandomNumberGenerator.new()
 var clock:=0.0
 var next_id:=0
@@ -192,7 +195,7 @@ func place(kind:String,p:Vector2,rotation:int=0)->String:
 	economy.spend("wood",cost[0]);economy.spend("stone",cost[1])
 	var idx:=add_site(kind,p,false)
 	sites[idx].rotation=posmod(rotation,4);visuals[idx].rotation.y=float(sites[idx].rotation)*PI/2
-	assign_count(idx,cost[3],"Worker")
+	if auto_builders:staff_construction()
 	return ""
 
 func role_matches(p:Dictionary,role:String)->bool:
@@ -221,7 +224,7 @@ func assign_count(idx:int,count:int,role:String)->int:
 	for i in residents.profiles.size():
 		if current.size()>=count:break
 		var p:Dictionary=residents.profiles[i]
-		if residents.away.has(i) or p.health<=0 or not role_matches(p,role) or jobs.has(i):continue
+		if residents.away.has(i) or p.health<=0 or not role_matches(p,role) or jobs.has(i) or move_orders.has(i) or residents.controlled==i:continue
 		jobs[i]={"site":idx,"kind":"work","stage":"travel","timer":0.0,"cargo":0,"resource":"","dest":-1}
 		residents.profiles[i].job="Work";paths.erase(i);current.append(i)
 	return current.size()
@@ -238,7 +241,7 @@ func assign_one(i:int,idx:int)->bool:
 	for j in jobs.values():
 		if j.site==idx:count+=1
 	if count>=(TEMPLATES[s.kind][3] if not s.complete else 6) and jobs.get(i,{}).get("site",-1)!=idx:return false
-	jobs[i]={"site":idx,"kind":"work","stage":"travel","timer":0.0,"cargo":0,"resource":"","dest":-1};move_orders.erase(i);residents.profiles[i].job="Work";paths.erase(i)
+	jobs[i]={"site":idx,"kind":"work","stage":"travel","timer":0.0,"cargo":0,"resource":"","dest":-1};move_orders.erase(i);move_queue.erase(i);residents.profiles[i].job="Work";paths.erase(i)
 	return true
 
 func required_role(s:Dictionary)->String:
@@ -353,12 +356,45 @@ func work_point(s:Dictionary)->Vector2:
 	if s.complete and s.kind not in ["Farmland","Stockpile","Granary","Treasury"] and not RESOURCES.has(s.kind):return s.pos+Vector2(0,4).rotated(-float(s.rotation)*PI/2)
 	return s.pos
 
+func idle_workers()->Array:
+	var idle:Array=[]
+	for i in residents.profiles.size():
+		var profile:Dictionary=residents.profiles[i]
+		if profile.health>0 and profile.role in ["Worker","Builder","Farmer","Gatherer","Miner","Lumberjack","Cook","Blacksmith","Scholar"] and not jobs.has(i) and not move_orders.has(i) and not residents.away.has(i) and i!=residents.controlled:
+			idle.append(i)
+	return idle
+
+func staff_construction()->void:
+	var candidates:Array=[]
+	for i in sites.size():
+		var site:Dictionary=sites[i]
+		if (not site.complete or site.get("repair",false)) and not site.get("manual_staffing",false):
+			candidates.append(i)
+	candidates.sort_custom(func(a,b):return sites[a].get("priority",1)>sites[b].get("priority",1))
+	for index in candidates:
+		var kind:String=sites[index].kind
+		assign_count(index,TEMPLATES[kind][3],"Worker")
+
 func tick(dt:float)->void:
 	clock+=dt
+	staffing_timer-=dt
+	if auto_builders and staffing_timer<=0:
+		staff_construction()
+		staffing_timer=1.0
 	for s in sites:s.siege_cd=maxf(0.0,float(s.get("siege_cd",0.0))-dt)
 	for i in move_orders.keys():
-		if i>=residents.profiles.size() or residents.profiles[i].health<=0 or jobs.has(i):move_orders.erase(i);continue
-		if i!=residents.controlled and approach(i,move_orders[i],dt):move_orders.erase(i)
+		if i>=residents.profiles.size() or residents.profiles[i].health<=0 or jobs.has(i) or residents.away.has(i):
+			move_orders.erase(i)
+			move_queue.erase(i)
+			continue
+		if i!=residents.controlled and approach(i,move_orders[i],dt):
+			var pending:Array=move_queue.get(i,[])
+			if pending.is_empty():
+				move_orders.erase(i)
+				move_queue.erase(i)
+			else:
+				move_orders[i]=pending.pop_front()
+				paths.erase(i)
 
 	for i in residents.actors.size():
 		var a:Node3D=residents.actors[i]
@@ -387,6 +423,8 @@ func tick(dt:float)->void:
 			j.timer+=dt
 			if j.timer>=15:
 				military.finish_training(i,j.resource);s.queue.pop_front();jobs.erase(i);message="Troop training completed."
+				if s.has("rally"):
+					military.order([i],"Rally",s.rally)
 			continue
 		if j.stage=="deliver":
 			var dest:int=storage_for(j.resource,s.pos)
@@ -454,11 +492,21 @@ func tick(dt:float)->void:
 		if qty>0:j.resource=resource;j.cargo=qty;j.stage="deliver"
 
 func snapshot()->Dictionary:
-	return {"version":2,"sites":sites.duplicate(true),"jobs":jobs.duplicate(true),"next_id":next_id,"difficulty":difficulty}
+	return {"version":2,"sites":sites.duplicate(true),"jobs":jobs.duplicate(true),"next_id":next_id,"difficulty":difficulty,"auto_builders":auto_builders,"moves":move_orders.duplicate(),"move_queue":move_queue.duplicate(true)}
 
 static func valid(d:Variant)->bool:
 	if not d is Dictionary or d.get("version") not in [1,2] or not d.get("sites") is Array or d.sites.size()>150 or not d.get("jobs") is Dictionary or not d.get("difficulty") is int or d.difficulty<0 or d.difficulty>3:return false
 	if not d.get("next_id") is int or d.next_id<0:return false
+	if not d.get("auto_builders",true) is bool:return false
+	var moves:Variant=d.get("moves",{})
+	var queued:Variant=d.get("move_queue",{})
+	if not moves is Dictionary or not queued is Dictionary:return false
+	for id in moves:
+		if not id is int or id<0 or id>=75 or not valid_destination(moves[id]):return false
+	for id in queued:
+		if not moves.has(id) or not queued[id] is Array or queued[id].size()>8:return false
+		for point in queued[id]:
+			if not valid_destination(point):return false
 	for s in d.sites:
 		if not s is Dictionary or (not TEMPLATES.has(s.get("kind")) and not RESOURCES.has(s.get("kind"))):return false
 		if not s.get("pos") is Vector2 or not s.pos.is_finite() or s.pos.length()>730 or not s.get("complete") is bool or not s.get("queue") is Array:return false
@@ -467,6 +515,9 @@ static func valid(d:Variant)->bool:
 		if not s.get("rotation") is int or not s.get("id") is int:return false
 		if d.version==2:
 			if not military_number(s.get("health"),0,300) or not s.get("destroyed") is bool or not s.get("repair") is bool or not s.get("native") is String or not military_number(s.get("siege_cd"),0,10):return false
+		if s.has("rally") and (s.kind!="Barracks" or not valid_destination(s.rally)):return false
+		if not s.get("priority",1) is int or s.get("priority",1) not in [0,1,2]:return false
+		if not s.get("manual_staffing",false) is bool:return false
 		for i in s.queue:
 			if not i is int or i<0 or i>=75:return false
 	for i in d.jobs:
@@ -479,7 +530,13 @@ static func valid(d:Variant)->bool:
 		if j.stage=="deliver" and j.resource not in ["wood","stone","gold","food","grain","ore","iron","cloth","leather","tools","research","gold_ore","silver_ore","copper_ore","silver","copper","clay","fish"]:return false
 	return true
 
+static func valid_destination(point:Variant)->bool:
+	return point is Vector2 and point.is_finite() and point.length()<=730
+
 func restore(d:Dictionary)->void:
+	auto_builders=d.get("auto_builders",true)
+	move_orders=d.get("moves",{}).duplicate()
+	move_queue=d.get("move_queue",{}).duplicate(true)
 	for a in visuals:a.queue_free()
 	visuals.clear();sites=d.sites.duplicate(true);jobs=d.jobs.duplicate(true);next_id=d.next_id
 	difficulty=d.difficulty;military.raid_interval=[600.0,600.0,360.0,180.0][difficulty];military.raid_size=[0,3,4,6][difficulty]
@@ -589,7 +646,8 @@ func repair_site(idx:int)->String:
 	s.repair=true
 	for i in jobs.keys():
 		if jobs[i].site==idx and jobs[i].stage!="deliver" and jobs[i].kind!="train" and not role_matches(residents.profiles[i],"Worker"):jobs.erase(i)
-	assign_count(idx,c[3],"Worker")
+	s.manual_staffing=false
+	if auto_builders:staff_construction()
 	return ""
 
 

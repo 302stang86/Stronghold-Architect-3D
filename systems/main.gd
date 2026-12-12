@@ -20,6 +20,15 @@ const BUILD_CATEGORIES={
 	"Military":["Barracks","Battering ram","Catapult","Trebuchet"]
 }
 var command_move_pending:=false
+var movement_kind:="Rally"
+var formation_picker:OptionButton
+var idle_workers_button:Button
+var idle_worker_cursor:=-1
+var auto_builders_check:CheckButton
+var construction_priority:OptionButton
+var barracks_rally:Button
+var clear_barracks_rally:Button
+var rally_site:=-1
 var hud_pause:Button
 var hud_speed:Array[Button]=[]
 const Controls = preload("res://systems/controls.gd")
@@ -240,6 +249,8 @@ func _ready() -> void:
 		call_deferred("economy_test")
 	elif "--military-test" in OS.get_cmdline_user_args():
 		call_deferred("military_test")
+	elif "--orders-test" in OS.get_cmdline_user_args():
+		call_deferred("orders_test")
 	elif "--interface-test" in OS.get_cmdline_user_args():
 		call_deferred("interface_test")
 	elif "--controls-test" in OS.get_cmdline_user_args():
@@ -292,7 +303,7 @@ func make_menu() -> void:
 	menu.add_child(v)
 	label(v,"STRONGHOLD",38)
 	label(v,"ARCHITECT 3D",30)
-	label(v,"SETTLEMENT INTERFACE  •  v0.92",14)
+	label(v,"SETTLEMENT ORDERS  •  v0.93",14)
 	label(v,"Establish your medieval settlement.",17)
 	label(v,"World seed",16)
 	seed_input=LineEdit.new()
@@ -357,6 +368,7 @@ func make_hud() -> void:
 	button(navigation,"Military",toggle_military)
 	button(navigation,"Dungeons",open_dungeon_panel)
 	button(navigation,"Kingdom",open_kingdom)
+	idle_workers_button=button(navigation,"Idle workers",select_idle_worker)
 	button(navigation,"Center camera",func(): focus=Vector3.ZERO;distance=72;yaw=0.65;update_camera())
 	return_strategy=button(navigation,"Return to strategy",end_direct)
 	return_strategy.hide()
@@ -365,7 +377,7 @@ func make_hud() -> void:
 	var orders:=HBoxContainer.new()
 	column.add_child(orders)
 	var strip_scroll:=ScrollContainer.new()
-	strip_scroll.custom_minimum_size=Vector2(445,44)
+	strip_scroll.custom_minimum_size=Vector2(330,44)
 	strip_scroll.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
 	orders.add_child(strip_scroll)
 	unit_strip=HBoxContainer.new()
@@ -375,6 +387,10 @@ func make_hud() -> void:
 	button(command_row,"Move",queue_hud_move)
 	button(command_row,"Hold",func():order_hud_soldiers("Hold"))
 	button(command_row,"Defend",func():order_hud_soldiers("Defend"))
+	button(command_row,"Attack move",func():queue_hud_move("Attack move"))
+	button(command_row,"Stop",stop_selected)
+	formation_picker=choice(command_row,Military.FORMATIONS)
+	formation_picker.tooltip_text="Soldier spacing on move and attack-move orders"
 	var messages:=HBoxContainer.new()
 	column.add_child(messages)
 	hud_status=label(messages,"Left-click to select. Right-click to move or assign.",13)
@@ -391,11 +407,35 @@ func center_from_minimap(point:Vector2)->void:
 	focus=Vector3(point.x,0,point.y)
 	update_camera()
 
-func queue_hud_move()->void:
+func queue_hud_move(kind:String="Rally")->void:
 	template_mode=false
 	rally_pending=false
+	rally_site=-1
+	movement_kind=kind
 	command_move_pending=true
-	feedback("Click open ground to move the selected residents. Escape cancels.",true)
+	feedback("Click ground. Shift adds a waypoint. Escape cancels.",true)
+
+func select_idle_worker()->void:
+	if not is_instance_valid(gameplay) or direct_mode or kingdom_panel.visible:
+		return
+	var idle:Array=gameplay.idle_workers()
+	if idle.is_empty():
+		feedback("All workers are assigned.",true)
+		return
+	idle_worker_cursor=idle[(idle.find(idle_worker_cursor)+1)%idle.size()]
+	var actor:Node3D=residents.actors[idle_worker_cursor]
+	gameplay.selected_ids=[idle_worker_cursor]
+	focus=actor.position
+	update_camera()
+	feedback("Idle worker: "+residents.profiles[idle_worker_cursor].name,true)
+
+func stop_selected()->void:
+	military.order(gameplay.selected_ids,"Hold",Vector2.ZERO)
+	for id in gameplay.selected_ids:
+		gameplay.move_orders.erase(id)
+		gameplay.move_queue.erase(id)
+		gameplay.paths.erase(id)
+	feedback("Stopped movement and cleared queued waypoints.",true)
 
 func order_hud_soldiers(kind:String)->void:
 	military.order(gameplay.selected_ids,kind,Vector2(0,18))
@@ -409,6 +449,9 @@ func refresh_strategy_hud(delta:float)->void:
 	for i in hud_speed.size():
 		hud_speed[i].modulate=Color("#ead39a") if speed==i+1 else Color.WHITE
 	var ids:Array=[]
+	var idle_count:int=gameplay.idle_workers().size() if is_instance_valid(gameplay) else 0
+	idle_workers_button.text="Idle workers (%d)"%idle_count
+	idle_workers_button.disabled=direct_mode or idle_count==0
 	if is_instance_valid(gameplay) and not direct_mode:
 		for id in gameplay.selected_ids:
 			if id>=0 and id<residents.profiles.size() and residents.profiles[id].health>0 and not residents.away.has(id):
@@ -431,9 +474,9 @@ func refresh_strategy_hud(delta:float)->void:
 			item.tooltip_text="%s • %s"%[detail[1],detail[2]]
 	var soldiers:Array=military.soldiers()
 	var has_soldiers:bool=ids.any(func(id):return id in soldiers)
-	for i in command_row.get_child_count():
+	for i in range(5):
 		var command:Button=command_row.get_child(i)
-		command.disabled=ids.is_empty() if i==0 else not has_soldiers
+		command.disabled=ids.is_empty() if i in [0,4] else not has_soldiers
 	map_refresh-=delta
 	if map_refresh>0 and minimap.world==world:return
 	map_refresh=0.15
@@ -645,6 +688,7 @@ func resume() -> void:
 
 func show_menu() -> void:
 	command_move_pending=false
+	rally_site=-1
 	kingdom_panel.hide()
 	dungeon_panel.hide()
 	gameplay_panel.hide();template_mode=false
@@ -712,7 +756,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if settings_panel.visible: settings_panel.hide(); menu.show()
 		elif running:
 			if template_mode or rally_pending or dragging_units or command_move_pending:
-				template_mode=false;rally_pending=false;dragging_units=false;command_move_pending=false;selection_box.hide();feedback("Action cancelled.",true)
+				template_mode=false;rally_pending=false;dragging_units=false;command_move_pending=false;rally_site=-1;selection_box.hide();feedback("Action cancelled.",true)
 			elif direct_mode:end_direct()
 			elif gameplay_panel.visible or military_panel.visible or resident_panel.visible or economy_panel.visible or dungeon_panel.visible or construction_panel.visible:
 				for panel in [gameplay_panel,military_panel,resident_panel,economy_panel,dungeon_panel,construction_panel]:panel.hide()
@@ -762,12 +806,20 @@ func _unhandled_input(event: InputEvent) -> void:
 	if command_move_pending and event is InputEventMouseButton and event.pressed:
 		if event.button_index==MOUSE_BUTTON_RIGHT:
 			command_move_pending=false
+			rally_site=-1
 			return
 		if event.button_index==MOUSE_BUTTON_LEFT:
 			var destination:=strategy_point(event.position)
 			if destination.is_finite():
 				command_move_pending=false
-				move_selected(destination)
+				if rally_site>=0:
+					var site:Dictionary=gameplay.sites[rally_site]
+					if site.complete and not site.destroyed:
+						site.rally=destination
+						feedback("Barracks rally point set.",true)
+					rally_site=-1
+				else:
+					move_selected(destination,event.shift_pressed,movement_kind)
 			else:
 				feedback("Choose dry ground within the map.",false)
 			return
@@ -864,6 +916,11 @@ func _process(delta: float) -> void:
 			elif i not in gameplay.selected_ids and ring!=null:ring.queue_free()
 	if gameplay_panel.visible and site_idx>=0:refresh_site()
 	if kingdom_panel.visible:refresh_kingdom()
+	if is_instance_valid(gameplay) and military.enemies.is_empty():
+		if economy.amount("food")<economy.living()*2:
+			military_alert.text="Low food reserves"
+		elif gameplay.capacity_for("food")>0 and economy.amount("food")>=gameplay.capacity_for("food"):
+			military_alert.text="Food storage is full"
 	clock_label.text=clock_text()
 
 func smoke_test() -> void:
@@ -1749,6 +1806,10 @@ func make_gameplay()->void:
 	var v:=VBoxContainer.new();v.size_flags_horizontal=Control.SIZE_EXPAND_FILL;scroll.add_child(v)
 	gameplay_title=label(v,"BUILDING",20)
 	gameplay_details=label(v,"",15);gameplay_details.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	auto_builders_check=CheckButton.new()
+	auto_builders_check.text="Automatically assign builders"
+	v.add_child(auto_builders_check)
+	auto_builders_check.toggled.connect(func(enabled):gameplay.auto_builders=enabled)
 	template_category=choice(v,["All buildings"]+BUILD_CATEGORIES.keys())
 	template_picker=choice(v,Gameplay.TEMPLATES.keys())
 	template_category.item_selected.connect(func(_index):filter_build_templates())
@@ -1760,8 +1821,16 @@ func make_gameplay()->void:
 		if site_idx>=0 and gameplay.sites[site_idx].kind=="Farmland":gameplay.sites[site_idx].crop=site_crop.get_item_text(i))
 	site_troop=choice(v,Military.CLASSES)
 	site_count=spin(v,"Quantity / workers",0,10,1,1)
+	construction_priority=choice(v,["Low priority","Normal priority","High priority"])
+	construction_priority.item_selected.connect(func(priority):gameplay.sites[site_idx].priority=priority)
+	barracks_rally=button(v,"Set rally point",func():
+		command_move_pending=true
+		rally_site=site_idx
+		feedback("Click dry ground for the barracks rally point.",true))
+	clear_barracks_rally=button(v,"Clear rally point",func():gameplay.sites[site_idx].erase("rally"))
 	site_assign=button(v,"Assign workers",func():
 		var s:Dictionary=gameplay.sites[site_idx]
+		if not s.complete or s.get("repair",false):s.manual_staffing=true
 		var cap:int=Gameplay.TEMPLATES[s.kind][3] if not s.complete else 6
 		var count:int=gameplay.assign_count(site_idx,mini(cap,int(site_count.value)),gameplay.required_role(s))
 		gameplay_notice.text="%d assigned to nearest deposit."%count if s.complete and s.kind in ["Mining camp","Lumber camp"] else "%d assigned. Unassigned matching professions only."%count)
@@ -1781,6 +1850,11 @@ func open_templates()->void:
 	military_panel.hide();resident_panel.hide();economy_panel.hide();construction_panel.hide();building=false;rally_pending=false
 	gameplay_panel.show();site_idx=-1;template_mode=false
 	gameplay_title.text="BUILD TEMPLATES"
+	auto_builders_check.set_pressed_no_signal(gameplay.auto_builders)
+	auto_builders_check.show()
+	construction_priority.hide()
+	barracks_rally.hide()
+	clear_barracks_rally.hide()
 	template_category.show();template_picker.show();template_rotation.show();template_place.show()
 	site_crop.hide();site_troop.hide();site_assign.hide();site_train.hide();site_repair.hide();site_count.hide()
 	refresh_template();gameplay_notice.text="Select a structure, then place its blueprint."
@@ -1831,11 +1905,16 @@ func open_site(idx:int)->void:
 	site_idx=idx;template_mode=false
 	military_panel.hide();resident_panel.hide();economy_panel.hide();construction_panel.hide();building=false
 	gameplay_panel.show()
+	auto_builders_check.hide()
 	template_category.hide();template_picker.hide();template_rotation.hide();template_place.hide()
 	var s:Dictionary=gameplay.sites[idx]
 	site_crop.visible=s.kind=="Farmland" and s.complete
 	if site_crop.visible:site_crop.select(Gameplay.CROPS.keys().find(s.crop))
+	construction_priority.visible=not s.complete or s.get("repair",false)
+	construction_priority.select(s.get("priority",1))
 	site_troop.visible=s.kind=="Barracks" and s.complete and not s.destroyed
+	barracks_rally.visible=site_troop.visible
+	clear_barracks_rally.visible=barracks_rally.visible and s.has("rally")
 	site_train.visible=site_troop.visible
 	site_assign.visible=not gameplay.required_role(s).is_empty()
 	site_repair.visible=s.complete and not Gameplay.RESOURCES.has(s.kind) and s.health<gameplay.max_health(s.kind)
@@ -1867,23 +1946,39 @@ func refresh_site()->void:
 		site_count.visible=site_assign.visible or site_train.visible
 		if s.destroyed:site_train.hide();site_troop.hide();site_crop.hide()
 		if Gameplay.SIEGE.has(s.kind) and s.complete:detail+="\nAssign builders as crew. Automatic defense; stone ammunition for ranged siege."
+	construction_priority.visible=not s.complete or s.get("repair",false)
+	barracks_rally.visible=s.kind=="Barracks" and s.complete and not s.destroyed
+	clear_barracks_rally.visible=barracks_rally.visible and s.has("rally")
 	if not s.complete:detail+="\nBuild progress: %.0f%%"%(100*s.progress/Gameplay.TEMPLATES[s.kind][2])
 	elif Gameplay.RESOURCES.has(s.kind):detail+="\nDeposit: %d / 120 (regenerates)"%s.remaining
 	elif s.kind=="Barracks":
 		detail+="\nTraining queue: %d"%s.queue.size()
+		detail+="\nRally point set" if s.has("rally") else "\nNo rally point"
 		var role:String=Military.CLASSES[site_troop.selected]
 		for k in Military.COSTS[role]:detail+="\n%s: %d required / %d available"%[k.capitalize(),Military.COSTS[role][k]*int(site_count.value),economy.amount(k)]
 	elif s.kind=="Farmland":detail+="\nCrop: "+s.crop
 	if s.complete and not s.destroyed and ((s.kind=="Barracks" and not site_train.visible) or (s.kind=="Farmland" and not site_crop.visible) or (site_assign.visible and gameplay.required_role(s).is_empty())):open_site(site_idx);return
 	gameplay_details.text=detail
 
-func move_selected(p:Vector2)->void:
-	military.order(gameplay.selected_ids,"Rally",p)
-	for i in gameplay.selected_ids:
-		if i<0 or i>=residents.profiles.size() or residents.away.has(i) or residents.profiles[i].health<=0 or residents.profiles[i].role in Gameplay.MILITARY:continue
-		if gameplay.jobs.get(i,{}).get("cargo",0)>0 or gameplay.jobs.get(i,{}).get("kind")=="train":continue
-		gameplay.jobs.erase(i);gameplay.paths.erase(i);gameplay.move_orders[i]=p;residents.profiles[i].job="Hold"
-	feedback("Move order issued to selected units.",true)
+func move_selected(p:Vector2,append:bool=false,kind:String="Rally")->void:
+	var formation:=formation_picker.get_item_text(formation_picker.selected)
+	military.order(gameplay.selected_ids,kind,p,append,formation)
+	if kind=="Rally":
+		for i in gameplay.selected_ids:
+			if i<0 or i>=residents.profiles.size() or residents.away.has(i) or residents.profiles[i].health<=0 or residents.profiles[i].role in Gameplay.MILITARY:continue
+			if gameplay.jobs.get(i,{}).get("cargo",0)>0 or gameplay.jobs.get(i,{}).get("kind")=="train":continue
+			if append and gameplay.move_orders.has(i):
+				var pending:Array=gameplay.move_queue.get(i,[])
+				if pending.size()<8:
+					pending.append(p)
+					gameplay.move_queue[i]=pending
+				continue
+			gameplay.move_queue.erase(i)
+			gameplay.jobs.erase(i)
+			gameplay.paths.erase(i)
+			gameplay.move_orders[i]=p
+			residents.profiles[i].job="Hold"
+	feedback("Waypoint queued." if append else kind+" order issued.",true)
 
 func world_click(e:InputEventMouseButton)->void:
 	var p:=strategy_point(e.position)
@@ -1919,7 +2014,7 @@ func world_click(e:InputEventMouseButton)->void:
 				if gameplay.assign_one(i,nearest):assigned+=1
 			feedback("%d residents assigned."%assigned,assigned>0)
 		else:
-			move_selected(p)
+			move_selected(p,e.shift_pressed)
 		return
 	if person>=0 and (nearest<0 or e.shift_pressed):
 		if not e.shift_pressed:gameplay.selected_ids.clear()
@@ -2519,4 +2614,63 @@ func interface_test()->void:
 	assert(military.enemies[0].health<health)
 	paused=true
 	print("INTERFACE_PASS")
+	get_tree().quit()
+
+func orders_test()->void:
+	new_world(42)
+	resume()
+	paused=true
+	military.auto_raids=false
+	var soldiers:Array=military.soldiers()
+	assert(soldiers.size()>=2)
+	var first:int=soldiers[0]
+	var second:int=soldiers[1]
+	gameplay.selected_ids=[first,second,3]
+	formation_picker.select(0)
+	move_selected(Vector2(55,55))
+	assert(military.orders[first].point!=military.orders[second].point)
+	move_selected(Vector2(70,70),true)
+	assert(military.orders[first].pending.size()==1 and gameplay.move_queue[3].size()==1)
+	var first_stop:Vector2=military.orders[first].point
+	residents.actors[first].position=Vector3(first_stop.x,world.height(first_stop.x,first_stop.y),first_stop.y)
+	military.tick(.05)
+	assert(military.orders[first].pending.is_empty())
+	assert(military.orders[first].point.distance_to(Vector2(70,70))<2)
+	move_selected(Vector2(76,76),true,"Attack move")
+	assert(military.orders[first].pending[0].kind=="Attack move")
+	var low:int=gameplay.add_site("House",Vector2(-75,58),false)
+	var high:int=gameplay.add_site("House",Vector2(-60,58),false)
+	gameplay.sites[low].priority=0
+	gameplay.sites[high].priority=2
+	gameplay.staff_construction()
+	assert(gameplay.jobs.values().any(func(job):return job.site==high))
+	assert(not gameplay.jobs.values().any(func(job):return job.site==low))
+	var barracks:int=gameplay.add_site("Barracks",Vector2(42,47),true)
+	gameplay.sites[barracks].rally=Vector2(50,55)
+	gameplay.auto_builders=false
+	save_path="user://orders-test.cfg"
+	save_game()
+	load_game()
+	assert(not gameplay.auto_builders)
+	assert(gameplay.sites[barracks].rally==Vector2(50,55))
+	assert(gameplay.sites[high].priority==2)
+	assert(military.orders[first].pending[0].kind=="Attack move")
+	assert(gameplay.move_queue[3].size()==1)
+	gameplay.selected_ids=[first,3]
+	stop_selected()
+	assert(military.orders[first].kind=="Hold" and not military.orders[first].has("pending"))
+	assert(not gameplay.move_orders.has(3) and not gameplay.move_queue.has(3))
+	# An advancing soldier engages a visible enemy instead of ignoring it.
+	military.auto_raids=false
+	assert(military.spawn_raid())
+	var actor:Node3D=residents.actors[first]
+	actor.position=Vector3(70,world.height(70,65),65)
+	military.actors[0].position=actor.position+Vector3.RIGHT
+	await get_tree().physics_frame
+	military.cooldowns.clear()
+	military.order([first],"Attack move",Vector2(80,75))
+	var enemy_health:float=military.enemies[0].health
+	military.tick(.05)
+	assert(military.enemies[0].health<enemy_health)
+	print("ORDERS_PASS")
 	get_tree().quit()

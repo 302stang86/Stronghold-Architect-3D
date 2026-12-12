@@ -1,4 +1,5 @@
 extends Node3D
+const FORMATIONS=["Line","Column","Wedge","Box"]
 const CLASSES=["Swordsman","Spearman","Archer"]
 const ROLES=["Guard","Swordsman","Spearman","Archer"]
 const COSTS={"Swordsman":{"gold":15,"iron":2},"Spearman":{"gold":12,"wood":3,"iron":1},"Archer":{"gold":12,"wood":4,"cloth":2}}
@@ -64,10 +65,47 @@ func finish_training(i:int,role:String)->void:
 	p.role=role;p.job="Patrol";p.outfit="Leather armor" if role=="Archer" else "Chainmail"
 	residents.update_model(i);orders.erase(i)
 
-func order(indices:Array,kind:String,point:Vector2)->void:
-	for i in indices:
-		if i in soldiers():
-			orders[i]={"kind":kind,"point":point+Vector2(float(i%3-1)*1.5,float(i%2)*1.5)}
+func order(indices:Array,kind:String,point:Vector2,append:bool=false,formation:String="Line")->void:
+	var available:=soldiers()
+	var selected:=indices.filter(func(id):return id in available)
+	var center:=Vector2.ZERO
+	for id in selected:
+		center+=position2(residents.actors[id])
+	if not selected.is_empty():
+		center/=selected.size()
+	var forward:=center.direction_to(point)
+	if forward.is_zero_approx():
+		forward=Vector2.UP
+	var lateral:=forward.orthogonal()
+	for slot in selected.size():
+		var id:int=selected[slot]
+		var destination:=point
+		if kind in ["Rally","Attack move"]:
+			var offset:=formation_offset(slot,selected.size(),formation)
+			var candidate:=point+lateral*offset.x+forward*offset.y
+			var bound:float=float(ground.get("map_size"))*.5-2 if ground.has_method("has_natural_water") else 126.0
+			if absf(candidate.x)<=bound and absf(candidate.y)<=bound and dry(candidate):
+				destination=candidate
+		var command:={"kind":kind,"point":destination}
+		if append and orders.get(id,{}).get("kind") in ["Rally","Attack move"]:
+			var pending:Array=orders[id].get("pending",[])
+			if pending.size()<8:
+				pending.append(command)
+				orders[id].pending=pending
+		else:
+			orders[id]=command
+
+func formation_offset(slot:int,count:int,formation:String)->Vector2:
+	match formation:
+		"Column":
+			return Vector2(0,-float(slot)*1.5)
+		"Wedge":
+			var rank:=ceili(slot/2.0)
+			return Vector2(rank*1.5*(1 if slot%2==1 else -1),-rank*1.5)
+		"Box":
+			var width:=ceili(sqrt(count))
+			return Vector2((slot%width-(width-1)*.5)*1.5,-floorf(float(slot)/width)*1.5)
+	return Vector2((slot-(count-1)*.5)*1.5,0)
 
 func position2(a:Node3D)->Vector2:
 	return Vector2(a.position.x,a.position.z)
@@ -118,6 +156,16 @@ func spawn_raid(force_siege:bool=false)->bool:
 	next_raid=raid_interval
 	message="Raid %d: %d enemies approaching!"%[raids,enemies.size()]
 	return true
+
+func nearest_visible_enemy(actor:Node3D,max_range:float)->int:
+	var best:=-1
+	var distance:=max_range
+	for index in actors.size():
+		var gap:=position2(actor).distance_to(position2(actors[index]))
+		if gap<=distance and clear_shot(actor,actors[index]):
+			best=index
+			distance=gap
+	return best
 
 func nearest_enemy(pos:Vector2,max_range:float)->int:
 	var best:=-1
@@ -172,18 +220,8 @@ func direct_attack()->String:
 	var actor:Node3D=residents.actors[i]
 	var role:String=residents.profiles[i].role
 	var reach:float=RANGE.get(role,2.0)
-	var target:=-1
-	var nearest:=reach
-	var obstructed:=false
-	for index in actors.size():
-		var gap:=position2(actor).distance_to(position2(actors[index]))
-		if gap>nearest:
-			continue
-		if not clear_shot(actor,actors[index]):
-			obstructed=true
-			continue
-		target=index
-		nearest=gap
+	var target:=nearest_visible_enemy(actor,reach)
+	var obstructed:=target<0 and nearest_enemy(position2(actor),reach)>=0
 	residents.show_attack(actor)
 	if strike(i,target):
 		return "Attack landed."
@@ -223,7 +261,21 @@ func tick(dt:float)->void:
 		var default_point:Vector2=patrol_points[(int(elapsed/8)+i)%4] if p.job=="Patrol" else Vector2(0,18)
 		var cmd:Dictionary=orders.get(i,{"kind":"Defend","point":default_point})
 		var target:=nearest_enemy(pos,25.0 if cmd.kind!="Hold" else RANGE[p.role])
-		if cmd.kind=="Rally" and pos.distance_to(cmd.point)>.7:
+		if cmd.kind=="Attack move":
+			target=nearest_visible_enemy(a,maxf(12.0,RANGE[p.role]))
+		if cmd.kind in ["Rally","Attack move"] and pos.distance_to(cmd.point)<=.8:
+			var pending:Array=cmd.get("pending",[])
+			if not pending.is_empty():
+				cmd=pending.pop_front()
+				cmd.pending=pending
+			else:
+				cmd={"kind":"Hold","point":pos}
+			orders[i]=cmd
+			if cmd.kind=="Hold":
+				target=nearest_enemy(pos,RANGE[p.role])
+			elif cmd.kind=="Attack move":
+				target=nearest_visible_enemy(a,maxf(12.0,RANGE[p.role]))
+		if cmd.kind=="Rally" or (cmd.kind=="Attack move" and target<0):
 			if physical and is_instance_valid(gameplay):gameplay.approach(i,cmd.point,dt*.67)
 			else:
 				var moving:bool=residents.move_actor(i,pos.direction_to(cmd.point),minf(2.4*dt,pos.distance_to(cmd.point)))
@@ -284,7 +336,13 @@ static func valid(d:Variant)->bool:
 	for i in d.orders:
 		if not i is int or i<0 or i>=75:return false
 		var o=d.orders[i]
-		if not o is Dictionary or o.get("kind") not in ["Hold","Defend","Rally"] or not o.get("point") is Vector2 or not o.point.is_finite() or o.point.length()>730:return false
+		if not o is Dictionary or o.get("kind") not in ["Hold","Defend","Rally","Attack move"] or not o.get("point") is Vector2 or not o.point.is_finite() or o.point.length()>730:return false
+		var pending:Variant=o.get("pending",[])
+		if not pending is Array or pending.size()>8:return false
+		for next in pending:
+			if not next is Dictionary or next.get("kind") not in ["Rally","Attack move"]:return false
+			var point:Variant=next.get("point")
+			if not point is Vector2 or not point.is_finite() or point.length()>730:return false
 	for i in d.cooldowns:
 		if not i is int or i<0 or i>=75 or not number(d.cooldowns[i],0,2):return false
 	return true

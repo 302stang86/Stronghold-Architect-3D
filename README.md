@@ -90,3 +90,8 @@ The top bar shows resources, population, clock, pause, speed, save, and menu. Cl
 Click the minimap to recenter the camera. Gold marks deposits, pale squares mark structures, green marks residents, red marks enemies, and the white outline indicates the approximate area in view.
 
 Building templates can be filtered by category. A rotating footprint appears during placement and changes color based on the same checks used to place the blueprint.
+
+## Phase 9.3 — Settlement and unit orders
+Select soldiers and choose Line, Column, Wedge, or Box before issuing a move order. Attack move engages visible enemies en route. Shift-right-click open ground to add a waypoint, or hold Shift when confirming a destination from the command bar. Stop clears queued movement. Select a completed barracks and use Set rally point to send newly trained troops to that location.
+
+Idle workers cycles through residents with no active work order. Automatic builder assignment can be toggled in Build. Construction and repair priorities decide which sites receive free builders first, and existing crews stay on their assignments. Explicit worker counts override automatic staffing for that site. Saves retain queues, rally points, priorities, and the automatic builder setting.
