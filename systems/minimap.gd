@@ -13,6 +13,7 @@ var sites: Array = []
 var residents: Node3D
 var military: Node3D
 var selected: Array = []
+var gameplay:Node3D
 
 func set_world(new_world: Node3D, half_size: float) -> void:
 	world = new_world
@@ -64,6 +65,23 @@ func _draw() -> void:
 		for actor in military.actors:
 			var p: Vector3 = actor.position
 			draw_circle(to_map(Vector2(p.x, p.z)), 2.8, Color("#ff795d"))
+	if is_instance_valid(gameplay) and is_instance_valid(military):
+		for id in selected.slice(0,8):
+			var position:Vector3=residents.actors[id].position
+			var points:=[Vector2(position.x,position.z)]
+			var order:Dictionary=military.orders.get(id,{})
+			if order.get("kind")=="Patrol route":
+				points.append(order.point)
+				points.append(order.route[1-int(order.leg)])
+			elif order.get("kind") in ["Rally","Attack move"]:
+				points.append(order.point)
+				for waypoint in order.get("pending",[]):points.append(waypoint.point)
+			elif gameplay.move_orders.has(id):
+				points.append(gameplay.move_orders[id])
+				points.append_array(gameplay.move_queue.get(id,[]))
+			for index in range(1,points.size()):
+				draw_line(to_map(points[index-1]),to_map(points[index]),Color("#edcf85"),1.3,true)
+				draw_circle(to_map(points[index]),1.8,Color("#edcf85"))
 	var half := camera_area / (4.0 * extent) * size
 	var view := Rect2(to_map(camera_center) - half, 2.0 * half).intersection(Rect2(Vector2.ZERO, size))
 	draw_rect(view, Color("#fff2d0"), false, 1.5)

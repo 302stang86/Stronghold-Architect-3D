@@ -29,6 +29,7 @@ const BUILD_CATEGORIES={
 }
 var command_move_pending:=false
 var movement_kind:="Rally"
+var patrol_start:=Vector2.INF
 var formation_picker:OptionButton
 var idle_workers_button:Button
 var idle_worker_cursor:=-1
@@ -549,6 +550,7 @@ func make_hud() -> void:
 	button(command_row,"Defend",func():order_hud_soldiers("Defend"))
 	button(command_row,"Attack move",func():queue_hud_move("Attack move"))
 	button(command_row,"Stop",stop_selected)
+	button(command_row,"Patrol",func():queue_hud_move("Patrol route"))
 	formation_picker=choice(command_row,Military.FORMATIONS)
 	formation_picker.tooltip_text="Soldier spacing on move and attack-move orders"
 	var messages:=HBoxContainer.new()
@@ -572,8 +574,10 @@ func queue_hud_move(kind:String="Rally")->void:
 	rally_pending=false
 	rally_site=-1
 	movement_kind=kind
+	patrol_start=Vector2.INF
 	command_move_pending=true
-	feedback("Click ground. Shift adds a waypoint. Escape cancels.",true)
+	var prompt:="Click the first patrol point." if kind=="Patrol route" else "Click ground. Shift adds a waypoint. Escape cancels."
+	feedback(prompt,true)
 
 func select_idle_worker()->void:
 	if not is_instance_valid(gameplay) or direct_mode or kingdom_panel.visible:
@@ -639,7 +643,7 @@ func refresh_strategy_hud(delta:float)->void:
 			item.tooltip_text="%s • %s"%[detail[1],detail[2]]
 	var soldiers:Array=military.soldiers()
 	var has_soldiers:bool=ids.any(func(id):return id in soldiers)
-	for i in range(5):
+	for i in range(6):
 		var command:Button=command_row.get_child(i)
 		command.disabled=ids.is_empty() if i in [0,4] else not has_soldiers
 	map_refresh-=delta
@@ -652,6 +656,7 @@ func refresh_strategy_hud(delta:float)->void:
 	minimap.military=military
 	minimap.sites=gameplay.sites if is_instance_valid(gameplay) else []
 	minimap.selected=ids
+	minimap.gameplay=gameplay
 	minimap.camera_center=Vector2(focus.x,focus.z) if not direct_mode else Vector2(residents.actors[residents.controlled].position.x,residents.actors[residents.controlled].position.z)
 	minimap.camera_area=Vector2(distance,distance*0.68) if not direct_mode else Vector2.ONE*direct_zoom
 	minimap.queue_redraw()
@@ -1225,6 +1230,19 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.button_index==MOUSE_BUTTON_LEFT:
 			var destination:=strategy_point(event.position)
 			if destination.is_finite() and gameplay.navigable_at(destination):
+				if rally_site<0 and movement_kind=="Patrol route":
+					if not patrol_start.is_finite():
+						patrol_start=destination
+						feedback("Click a second patrol point at least 4 m away.",true)
+						return
+					if patrol_start.distance_to(destination)<4.0:
+						feedback("Choose a second point at least 4 m away.",false)
+						return
+					military.patrol(gameplay.selected_ids,patrol_start,destination)
+					command_move_pending=false
+					patrol_start=Vector2.INF
+					feedback("Patrol ordered. Select the unit to see its route on the minimap.",true)
+					return
 				command_move_pending=false
 				if rally_site>=0:
 					var site:Dictionary=gameplay.sites[rally_site]

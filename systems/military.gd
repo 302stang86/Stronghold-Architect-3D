@@ -95,6 +95,12 @@ func order(indices:Array,kind:String,point:Vector2,append:bool=false,formation:S
 		else:
 			orders[id]=command
 
+func patrol(indices:Array,first:Vector2,second:Vector2)->void:
+	for id in soldiers():
+		if id not in indices:continue
+		orders[id]={"kind":"Patrol route","point":first,"route":[first,second],"leg":0,"missed":0}
+		if physical:gameplay.clear_travel(id)
+
 func formation_offset(slot:int,count:int,formation:String)->Vector2:
 	match formation:
 		"Column":
@@ -261,9 +267,20 @@ func tick(dt:float)->void:
 		var default_point:Vector2=patrol_points[(int(elapsed/8)+i)%4] if p.job=="Patrol" else Vector2(0,18)
 		var cmd:Dictionary=orders.get(i,{"kind":"Defend","point":default_point})
 		var target:=nearest_enemy(pos,25.0 if cmd.kind!="Hold" else RANGE[p.role])
-		if cmd.kind=="Attack move":
+		if cmd.kind in ["Attack move","Patrol route"]:
 			target=nearest_visible_enemy(a,maxf(12.0,RANGE[p.role]))
 		var arrival:float=gameplay.ARRIVAL_DISTANCE if physical else .8
+		if cmd.kind=="Patrol route":
+			var patrol_blocked:bool=physical and gameplay.travel_goal.get(i)==cmd.point and gameplay.route_blocked(i,gameplay.BLOCKED_ORDER_SECONDS)
+			if pos.distance_to(cmd.point)<=arrival or patrol_blocked:
+				if physical:gameplay.clear_travel(i)
+				cmd.missed=int(cmd.missed)+1 if patrol_blocked else 0
+				if cmd.missed>=2:
+					orders[i]={"kind":"Hold","point":pos}
+					message="%s stopped after both patrol points were blocked."%p.name
+					continue
+				cmd.leg=1-int(cmd.leg)
+				cmd.point=cmd.route[cmd.leg]
 		var moving_order:bool=cmd.kind in ["Rally","Attack move"]
 		var blocked:bool=physical and moving_order and gameplay.travel_goal.get(i)==cmd.point and gameplay.route_blocked(i,gameplay.BLOCKED_ORDER_SECONDS)
 		if moving_order and (pos.distance_to(cmd.point)<=arrival or blocked):
@@ -283,7 +300,7 @@ func tick(dt:float)->void:
 				target=nearest_enemy(pos,RANGE[p.role])
 			elif cmd.kind=="Attack move":
 				target=nearest_visible_enemy(a,maxf(12.0,RANGE[p.role]))
-		if cmd.kind=="Rally" or (cmd.kind=="Attack move" and target<0):
+		if cmd.kind=="Rally" or (cmd.kind in ["Attack move","Patrol route"] and target<0):
 			if physical and is_instance_valid(gameplay):gameplay.approach(i,cmd.point,dt*.67)
 			else:
 				var moving:bool=residents.move_actor(i,pos.direction_to(cmd.point),minf(2.4*dt,pos.distance_to(cmd.point)))
@@ -344,7 +361,12 @@ static func valid(d:Variant)->bool:
 	for i in d.orders:
 		if not i is int or i<0 or i>=75:return false
 		var o=d.orders[i]
-		if not o is Dictionary or o.get("kind") not in ["Hold","Defend","Rally","Attack move"] or not o.get("point") is Vector2 or not o.point.is_finite() or o.point.length()>730:return false
+		if not o is Dictionary or o.get("kind") not in ["Hold","Defend","Rally","Attack move","Patrol route"] or not o.get("point") is Vector2 or not o.point.is_finite() or o.point.length()>730:return false
+		if o.kind=="Patrol route":
+			if not o.get("route") is Array or o.route.size()!=2 or o.get("leg") not in [0,1] or not o.get("missed") is int or o.missed not in [0,1]:return false
+			for point in o.route:
+				if not point is Vector2 or not point.is_finite() or point.length()>730:return false
+			if o.point!=o.route[o.leg]:return false
 		var pending:Variant=o.get("pending",[])
 		if not pending is Array or pending.size()>8:return false
 		for next in pending:
