@@ -223,13 +223,13 @@ func switch_leader()->void:
 		var i:=(leader+offset)%party.size()
 		if living_member(i):leader=i;return
 
-func tick(delta:float,dir:Vector2)->void:
+func tick(delta:float,dir:Vector2,leader_speed:float=4.0)->void:
 	if active<0:return
 	if not living_member(leader):switch_leader()
 	if not living_member(leader):status="Party defeated. Loot lost.";exit_requested=true;return
 	attack_cd=maxf(0,attack_cd-delta)
 	for i in assist_cd:assist_cd[i]=maxf(0,assist_cd[i]-delta)
-	if dir.length_squared()>.001:move_on_floor(members[leader],dir,minf(delta*4,0.8))
+	if dir.length_squared()>.001:move_on_floor(members[leader],dir,minf(delta*leader_speed,0.8))
 	var lp:=Vector2(members[leader].position.x,members[leader].position.z)
 	for i in members.size():
 		if not living_member(i):members[i].hide();continue

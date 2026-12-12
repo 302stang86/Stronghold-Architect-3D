@@ -211,7 +211,7 @@ func animate_work(i:int,kind:String)->void:
 		body.get_node("ArmL").rotation.x=-.36+strike*.25
 		body.get_node("ArmR").rotation.x=-.72+strike*.65
 
-func tick(delta:float,direct_dir:Vector2,simulation:bool)->void:
+func tick(delta:float,direct_dir:Vector2,simulation:bool,direct_speed:float=4.5)->void:
 	elapsed+=delta
 	for i in actors.size():
 		var p:Dictionary=profiles[i]
@@ -219,7 +219,7 @@ func tick(delta:float,direct_dir:Vector2,simulation:bool)->void:
 		if p.health<=0 or away.has(i):
 			actors[i].hide();continue
 		if i==controlled:
-			walking=move_actor(i,direct_dir,delta*4.5)
+			walking=move_actor(i,direct_dir,delta*direct_speed)
 		elif simulation and not physical_jobs.has(i) and p.job!="Hold" and p.role not in ["Guard","Archer","Swordsman","Spearman"]:
 			var a:=actors[i]
 			var pos:=Vector2(a.position.x,a.position.z)

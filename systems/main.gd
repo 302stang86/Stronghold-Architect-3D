@@ -8,6 +8,12 @@ var map_refresh:=0.0
 var unit_signature:=[]
 var return_strategy:Button
 var direct_attack_button:Button
+var direct_interact_button:Button
+var character_hud:PanelContainer
+var stamina_meter:ProgressBar
+var dungeon_stamina_meter:ProgressBar
+var sprint_stamina:=100.0
+var sprint_recovering:=false
 var template_category:OptionButton
 var selection_ring_mesh:TorusMesh
 var placement_marker:MeshInstance3D
@@ -502,6 +508,15 @@ func make_hud() -> void:
 	return_strategy.hide()
 	direct_attack_button=button(navigation,"Attack",attempt_direct_attack)
 	direct_attack_button.hide()
+	direct_interact_button=button(navigation,"Interact",interact_direct)
+	direct_interact_button.hide()
+	character_hud=panel_at(14,86,295,86)
+	character_hud.reparent(hud)
+	var movement:=VBoxContainer.new()
+	character_hud.add_child(movement)
+	label(movement,"Hold Shift to sprint",14)
+	stamina_meter=make_stamina_meter(movement)
+	character_hud.hide()
 	var orders:=HBoxContainer.new()
 	column.add_child(orders)
 	var strip_scroll:=ScrollContainer.new()
@@ -572,6 +587,10 @@ func order_hud_soldiers(kind:String)->void:
 func refresh_strategy_hud(delta:float)->void:
 	return_strategy.visible=direct_mode
 	direct_attack_button.visible=direct_mode
+	direct_interact_button.visible=direct_mode
+	direct_interact_button.text="Interact (%s)"%OS.get_keycode_string(controls_config.key("Character","Interact"))
+	character_hud.visible=direct_mode
+	stamina_meter.value=sprint_stamina
 	direct_attack_button.text="Attack (%s)"%OS.get_keycode_string(controls_config.key("Character","Attack"))
 	hud_pause.text="Resume" if paused else "Pause"
 	for i in hud_speed.size():
@@ -778,6 +797,8 @@ func open_settings() -> void:
 	settings_panel.show()
 
 func new_world(value: int) -> void:
+	sprint_stamina=100.0
+	sprint_recovering=false
 	scenario=null
 	objectives_hidden=false
 	autosave_elapsed=0.0
@@ -1081,6 +1102,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		if key_event(event,"Attack") and direct_mode:
 			attempt_direct_attack()
 			return
+		if key_event(event,"Interact") and direct_mode:
+			interact_direct()
+			return
 		if key_event(event,"Economy"): toggle_economy(); return
 		if key_event(event,"People"): toggle_residents(); return
 		if key_event(event,"Direct control"):
@@ -1180,9 +1204,10 @@ func _process(delta: float) -> void:
 	if typing or kingdom_panel.visible: dir=Vector3.ZERO
 	if not direct_mode: focus+=dir.normalized().rotated(Vector3.UP,0.0 if (editor_active and top_view) or strategy_top else yaw)*delta*distance*0.6
 	if running and is_instance_valid(residents):
-		var move:=dir.rotated(Vector3.UP,yaw) if direct_mode else Vector3.ZERO
+		var move:=dir.rotated(Vector3.UP,yaw) if direct_mode and not paused else Vector3.ZERO
+		var sprinting:=update_sprint(delta,move.length_squared()>0.001,Input.is_physical_key_pressed(KEY_SHIFT)) if not paused else false
 		if is_instance_valid(gameplay):residents.physical_jobs=gameplay.jobs.duplicate();residents.physical_jobs.merge(gameplay.move_orders)
-		residents.tick(delta,Vector2(move.x,move.z),not paused)
+		residents.tick(delta,Vector2(move.x,move.z),not paused,7.0 if sprinting else 4.5)
 		if resident_panel.visible: refresh_resident_stats()
 	var limit: float = editor_world.map_size/2.0 if editor_active else float(custom_map.get("size",256))/2.0
 	focus.x=clampf(focus.x,-limit,limit)
@@ -1692,7 +1717,7 @@ func make_residents()->void:
 	label(v,"Assignment",14);job_picker=choice(v,["Automatic","Hold","Patrol","Rest","Work"])
 	resident_stats=label(v,"",14)
 	button(v,"Apply profile",apply_resident)
-	button(v,"Control selected (C)",start_direct)
+	button(v,"Control selected",start_direct)
 	button(v,"Focus selected",func(): focus=residents.actors[resident_picker.selected].position;distance=25;update_camera())
 	button(v,"Close",toggle_residents)
 	resident_panel.hide()
@@ -1765,6 +1790,55 @@ func attempt_dungeon_attack()->void:
 	else:
 		dungeons.attack()
 
+func make_stamina_meter(parent:Control)->ProgressBar:
+	var meter:=ProgressBar.new()
+	meter.max_value=100
+	meter.value=100
+	meter.custom_minimum_size.y=17
+	meter.show_percentage=false
+	meter.tooltip_text="Sprint stamina"
+	parent.add_child(meter)
+	return meter
+
+func update_sprint(delta:float,moving:bool,requested:bool)->bool:
+	if moving and requested and not sprint_recovering:
+		sprint_stamina=maxf(0.0,sprint_stamina-delta*26.0)
+		sprint_recovering=sprint_stamina<=0.0
+		return true
+	sprint_stamina=minf(100.0,sprint_stamina+delta*18.0)
+	if sprint_stamina>=28.0:
+		sprint_recovering=false
+	return false
+
+func interact_direct()->void:
+	if not direct_mode:
+		return
+	var actor:Node3D=residents.actors[residents.controlled]
+	var point:=Vector2(actor.position.x,actor.position.z)
+	if not is_instance_valid(gameplay) or not is_instance_valid(dungeons):return
+	for i in dungeons.entrances.size():
+		if point.distance_to(dungeons.entrances[i])<=5.0:
+			dungeons.discover(i)
+			open_dungeon_panel()
+			dungeon_choice.select(i)
+			refresh_dungeon_panel()
+			return
+	var nearest:=-1
+	var distance_to_site:=3.0
+	for i in gameplay.sites.size():
+		var site_distance:float=gameplay.target_distance(gameplay.sites[i],point)
+		if site_distance<distance_to_site:
+			nearest=i
+			distance_to_site=site_distance
+	if nearest>=0:
+		var position:=actor.position
+		end_direct()
+		focus=position
+		update_camera()
+		open_site(nearest)
+	else:
+		feedback("Move closer to a building, deposit, or dungeon entrance to interact.",false)
+
 func start_direct()->void:
 	if not running or direct_mode:return
 	var i:=maxi(0,resident_picker.selected)
@@ -1773,8 +1847,9 @@ func start_direct()->void:
 	military_panel.hide();rally_pending=false
 	direct_camera={"focus":focus,"yaw":yaw,"distance":distance}
 	residents.controlled=i;direct_mode=true
+	gameplay_panel.hide();template_mode=false;command_move_pending=false
 	economy_panel.hide();resident_panel.hide();building=false;construction_panel.hide()
-	feedback("Direct control: "+residents.profiles[i].name+" • WASD move, Q/E rotate, F attack, C return",true)
+	feedback("Direct control: "+residents.profiles[i].name+" • Hold Shift to sprint",true)
 	update_camera()
 
 func end_direct()->void:
@@ -2533,6 +2608,8 @@ func make_dungeons()->void:
 	button(row,"Interact (E)",func():if not dungeon_paused:dungeons.status=dungeons.interact())
 	button(row,"Switch leader (Tab)",func():dungeons.switch_leader())
 	button(row,"Abandon expedition",func():leave_dungeon(false))
+	label(dh,"Stamina • Hold Shift to sprint",13)
+	dungeon_stamina_meter=make_stamina_meter(dh)
 	dungeon_hud.hide()
 
 func open_dungeon_panel()->void:
@@ -2566,6 +2643,8 @@ func enter_dungeon()->void:
 	if not err.is_empty():dungeon_info.text=err;return
 	dungeon_parked={"focus":focus,"yaw":yaw,"distance":distance,"paused":paused,"top":strategy_top}
 	dungeon_yaw=0;dungeon_paused=false
+	sprint_stamina=100.0
+	sprint_recovering=false
 	# The chamber is parented under the world. Hide every other visible world child.
 	dungeon_hidden.clear()
 	for child in world.get_children():
@@ -2595,7 +2674,10 @@ func process_dungeon(delta:float)->void:
 	if held("Right"):dir.x+=1
 	if held("Rotate left"):dungeon_yaw+=delta
 	if held("Rotate right"):dungeon_yaw-=delta
-	if not dungeon_paused:dungeons.tick(delta,dir.rotated(-dungeon_yaw))
+	if not dungeon_paused:
+		var sprinting:=update_sprint(delta,dir.length_squared()>0.001,Input.is_physical_key_pressed(KEY_SHIFT))
+		dungeons.tick(delta,dir.rotated(-dungeon_yaw),6.0 if sprinting else 4.0)
+	dungeon_stamina_meter.value=sprint_stamina
 	if dungeons.exit_requested:
 		leave_dungeon(dungeons.party.any(func(i):return residents.profiles[i].health>0));return
 	var p:Vector3=dungeons.leader_world()
@@ -2881,6 +2963,12 @@ func save_controls()->void:
 	config.save(SETTINGS)
 
 func controls_test()->void:
+	var legacy:=ConfigFile.new()
+	legacy.set_value("controls","bindings",{"Character":{"Rotate right":KEY_E,"Attack":KEY_V}})
+	var upgraded=Controls.new()
+	upgraded.load_config(legacy)
+	assert(upgraded.key("Character","Interact")==KEY_E and upgraded.key("Character","Attack")==KEY_V)
+	assert(upgraded.key("Character","Rotate right")==KEY_R)
 	new_world(42);resume()
 	assert(controls_config.change("Strategy","Build",KEY_W)!="")
 	assert(controls_config.change("Strategy","Build",KEY_1)!="")
@@ -2894,6 +2982,19 @@ func controls_test()->void:
 	template_mode=true;e.physical_keycode=KEY_R;_unhandled_input(e);assert(template_rotation.selected==1)
 	e.keycode=KEY_ESCAPE;e.physical_keycode=KEY_ESCAPE;_unhandled_input(e);assert(not template_mode and running)
 	controls_config.bindings=Controls.DEFAULTS.duplicate(true)
+	var actor:Node3D=residents.actors[1]
+	var farm:int=gameplay.first_site("Farmland")
+	var point:Vector2=gameplay.sites[farm].pos
+	actor.position=Vector3(point.x,world.height(point.x,point.y),point.y)
+	resident_picker.select(1)
+	start_direct()
+	assert(update_sprint(1,true,true) and sprint_stamina<100)
+	assert(update_sprint(5,true,true) and sprint_recovering)
+	assert(not update_sprint(2,true,true) and not sprint_recovering)
+	e.keycode=KEY_E
+	e.physical_keycode=KEY_E
+	_unhandled_input(e)
+	assert(not direct_mode and site_idx==farm and gameplay_panel.visible)
 	print("CONTROLS_PASS");get_tree().quit()
 
 
