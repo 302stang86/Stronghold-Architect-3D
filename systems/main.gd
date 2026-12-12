@@ -9,6 +9,7 @@ var unit_signature:=[]
 var return_strategy:Button
 var direct_attack_button:Button
 var direct_interact_button:Button
+var strategy_navigation:HBoxContainer
 var character_hud:PanelContainer
 var stamina_meter:ProgressBar
 var dungeon_stamina_meter:ProgressBar
@@ -506,18 +507,20 @@ func make_hud() -> void:
 	bottom.add_child(column)
 	var navigation:=HBoxContainer.new()
 	column.add_child(navigation)
-	button(navigation,"Build",toggle_construction)
-	button(navigation,"People",toggle_residents)
-	button(navigation,"Economy",toggle_economy)
-	button(navigation,"Military",toggle_military)
-	button(navigation,"Dungeons",open_dungeon_panel)
-	button(navigation,"Kingdom",open_kingdom)
-	idle_workers_button=button(navigation,"Idle workers",select_idle_worker)
-	objective_toggle=button(navigation,"Objectives",func():
+	strategy_navigation=HBoxContainer.new()
+	navigation.add_child(strategy_navigation)
+	button(strategy_navigation,"Build",toggle_construction)
+	button(strategy_navigation,"People",toggle_residents)
+	button(strategy_navigation,"Economy",toggle_economy)
+	button(strategy_navigation,"Military",toggle_military)
+	button(strategy_navigation,"Dungeons",open_dungeon_panel)
+	button(strategy_navigation,"Kingdom",open_kingdom)
+	idle_workers_button=button(strategy_navigation,"Idle workers",select_idle_worker)
+	objective_toggle=button(strategy_navigation,"Objectives",func():
 		objectives_hidden=not objectives_hidden
 		refresh_objectives())
 	objective_toggle.hide()
-	button(navigation,"Center camera",func(): focus=Vector3.ZERO;distance=72;yaw=0.65;update_camera())
+	button(strategy_navigation,"Center camera",func(): focus=Vector3.ZERO;distance=72;yaw=0.65;update_camera())
 	return_strategy=button(navigation,"Return to strategy",end_direct)
 	return_strategy.hide()
 	direct_attack_button=button(navigation,"Attack",attempt_direct_attack)
@@ -599,6 +602,7 @@ func order_hud_soldiers(kind:String)->void:
 	feedback(kind+" order issued.",true)
 
 func refresh_strategy_hud(delta:float)->void:
+	strategy_navigation.visible=not direct_mode
 	return_strategy.visible=direct_mode
 	direct_attack_button.visible=direct_mode
 	direct_interact_button.visible=direct_mode
@@ -3455,6 +3459,12 @@ func field_build_test()->void:
 	var report:=diagnostic_text()
 	assert(report.contains("Phase 15") and report.contains("Hold the Keep") and report.contains("Seed: 42"))
 	assert(report.contains("Shadows: On | Surface detail: On"))
+	start_direct()
+	for i in 4:await get_tree().process_frame
+	assert(not strategy_navigation.visible)
+	assert(direct_interact_button.get_global_rect().end.x<=1266)
+	assert(command_row.get_parent().get_parent().get_parent().get_rect().end.x<=1280)
+	end_direct()
 	high_quality=original_shadows
 	enhanced_detail=original_detail
 	show_graphics_preferences()
