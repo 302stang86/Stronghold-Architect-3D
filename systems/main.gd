@@ -1,5 +1,26 @@
 extends Node3D
 
+const Minimap = preload("res://systems/minimap.gd")
+var minimap:Control
+var unit_strip:HBoxContainer
+var command_row:HBoxContainer
+var map_refresh:=0.0
+var unit_signature:=[]
+var return_strategy:Button
+var template_category:OptionButton
+var placement_marker:MeshInstance3D
+var placement_material:StandardMaterial3D
+const BUILD_CATEGORIES={
+	"Housing":["House"],
+	"Farming":["Farmland","Granary","Kitchen"],
+	"Production":["Mining camp","Lumber camp","Smelter","Blacksmith","Library"],
+	"Storage":["Stockpile","Treasury"],
+	"Defense":["Keep","Wall section","Watchtower","Gatehouse"],
+	"Military":["Barracks","Battering ram","Catapult","Trebuchet"]
+}
+var command_move_pending:=false
+var hud_pause:Button
+var hud_speed:Array[Button]=[]
 const Controls = preload("res://systems/controls.gd")
 var controls_config=Controls.new()
 var controls_panel:Control
@@ -218,6 +239,8 @@ func _ready() -> void:
 		call_deferred("economy_test")
 	elif "--military-test" in OS.get_cmdline_user_args():
 		call_deferred("military_test")
+	elif "--interface-test" in OS.get_cmdline_user_args():
+		call_deferred("interface_test")
 	elif "--controls-test" in OS.get_cmdline_user_args():
 		call_deferred("controls_test")
 	elif "--kingdom-test" in OS.get_cmdline_user_args():
@@ -268,7 +291,7 @@ func make_menu() -> void:
 	menu.add_child(v)
 	label(v,"STRONGHOLD",38)
 	label(v,"ARCHITECT 3D",30)
-	label(v,"CONTROLS UPDATE  •  v0.91",14)
+	label(v,"SETTLEMENT INTERFACE  •  v0.92",14)
 	label(v,"Establish your medieval settlement.",17)
 	label(v,"World seed",16)
 	seed_input=LineEdit.new()
@@ -291,38 +314,140 @@ func make_hud() -> void:
 	hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	hud.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	ui.add_child(hud)
-	var top:=panel_at(14,14,1000,55)
+	var top:=panel_at(14,12,1252,56)
 	top.reparent(hud)
 	var row:=HBoxContainer.new()
-	row.add_theme_constant_override("separation",16)
+	row.add_theme_constant_override("separation",12)
 	top.add_child(row)
-	label(row,"STRONGHOLD  /  PHASE 9.1",17)
-	clock_label=label(row,"Day 1  •  08:00",17)
-	button(row,"Build (B)",toggle_construction)
-	button(row,"People (N)",toggle_residents)
-	button(row,"Economy (M)",toggle_economy)
-	button(row,"Military (K)",toggle_military)
-	button(row,"Dungeons (J)",open_dungeon_panel)
-	button(row,"Kingdom (L)",open_kingdom)
-	button(row,"Menu",show_menu)
-	var resource_panel:=panel_at(14,85,850,48)
-	resource_panel.reparent(hud)
-	resource_bar=label(resource_panel,"",15)
-	var bottom:=panel_at(14,550,700,125)
-	bottom.reparent(hud)
-	var v:=VBoxContainer.new()
-	bottom.add_child(v)
-	label(v,"WASD pan • Middle-drag rotate • Scroll zoom • Esc cancel/menu",15)
-	var controls:=HBoxContainer.new()
-	v.add_child(controls)
-	button(controls,"Pause / Resume",func(): paused=not paused)
+	resource_bar=label(row,"",15)
+	resource_bar.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	resource_bar.mouse_filter=Control.MOUSE_FILTER_STOP
+	resource_bar.tooltip_text="Open settlement economy"
+	resource_bar.gui_input.connect(func(event):
+		if event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT and event.pressed and not kingdom_panel.visible:
+			toggle_economy())
+	clock_label=label(row,"Day 1",15)
+	hud_pause=button(row,"Pause",func(): paused=not paused)
 	for s in [1,2,3]:
-		button(controls,"%dx (F%d)"%[s,s],func(): speed=s; paused=false)
-	button(controls,"Save settlement",save_game)
-	button(controls,"Center camera",func(): focus=Vector3.ZERO; distance=72; yaw=0.65; update_camera())
-	hud_status=label(v,"Use Save settlement or F5 to save.",15)
-	military_alert=label(v,"",14)
+		hud_speed.append(button(row,"%d×"%s,func(): speed=s;paused=false))
+	button(row,"Save",save_game)
+	button(row,"Menu",show_menu)
+
+	var map_panel:=panel_at(14,544,255,164)
+	map_panel.reparent(hud)
+	var map_column:=VBoxContainer.new()
+	map_panel.add_child(map_column)
+	minimap=Minimap.new()
+	minimap.custom_minimum_size=Vector2(210,123)
+	minimap.mouse_filter=Control.MOUSE_FILTER_STOP
+	minimap.tooltip_text="Click to center the camera. Gold: deposits. Red: enemies. Green: residents."
+	minimap.center_requested.connect(center_from_minimap)
+	map_column.add_child(minimap)
+
+	var bottom:=panel_at(279,544,987,164)
+	bottom.reparent(hud)
+	var column:=VBoxContainer.new()
+	bottom.add_child(column)
+	var navigation:=HBoxContainer.new()
+	column.add_child(navigation)
+	button(navigation,"Build",toggle_construction)
+	button(navigation,"People",toggle_residents)
+	button(navigation,"Economy",toggle_economy)
+	button(navigation,"Military",toggle_military)
+	button(navigation,"Dungeons",open_dungeon_panel)
+	button(navigation,"Kingdom",open_kingdom)
+	button(navigation,"Center camera",func(): focus=Vector3.ZERO;distance=72;yaw=0.65;update_camera())
+	return_strategy=button(navigation,"Return to strategy",end_direct)
+	return_strategy.hide()
+	var orders:=HBoxContainer.new()
+	column.add_child(orders)
+	var strip_scroll:=ScrollContainer.new()
+	strip_scroll.custom_minimum_size=Vector2(445,44)
+	strip_scroll.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	orders.add_child(strip_scroll)
+	unit_strip=HBoxContainer.new()
+	strip_scroll.add_child(unit_strip)
+	command_row=HBoxContainer.new()
+	orders.add_child(command_row)
+	button(command_row,"Move",queue_hud_move)
+	button(command_row,"Hold",func():order_hud_soldiers("Hold"))
+	button(command_row,"Defend",func():order_hud_soldiers("Defend"))
+	var messages:=HBoxContainer.new()
+	column.add_child(messages)
+	hud_status=label(messages,"Left-click to select. Right-click to move or assign.",13)
+	hud_status.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	hud_status.text_overrun_behavior=TextServer.OVERRUN_TRIM_ELLIPSIS
+	military_alert=label(messages,"",13)
 	military_alert.modulate=Color("#ffcb91")
+	military_alert.custom_minimum_size.x=230
+	military_alert.text_overrun_behavior=TextServer.OVERRUN_TRIM_ELLIPSIS
+
+func center_from_minimap(point:Vector2)->void:
+	if direct_mode:
+		end_direct()
+	focus=Vector3(point.x,0,point.y)
+	update_camera()
+
+func queue_hud_move()->void:
+	template_mode=false
+	rally_pending=false
+	command_move_pending=true
+	feedback("Click open ground to move the selected residents. Escape cancels.",true)
+
+func order_hud_soldiers(kind:String)->void:
+	military.order(gameplay.selected_ids,kind,Vector2(0,18))
+	feedback(kind+" order issued.",true)
+
+func refresh_strategy_hud(delta:float)->void:
+	return_strategy.visible=direct_mode
+	hud_pause.text="Resume" if paused else "Pause"
+	for i in hud_speed.size():
+		hud_speed[i].modulate=Color("#ead39a") if speed==i+1 else Color.WHITE
+	var ids:Array=[]
+	if is_instance_valid(gameplay) and not direct_mode:
+		for id in gameplay.selected_ids:
+			if id>=0 and id<residents.profiles.size() and residents.profiles[id].health>0 and not residents.away.has(id):
+				ids.append(id)
+	var details:Array=[[direct_mode]]
+	for id in ids:
+		var p:Dictionary=residents.profiles[id]
+		details.append([id,p.name,p.role,roundi(p.health)])
+	if details!=unit_signature or unit_strip.get_child_count()==0:
+		unit_signature=details
+		for child in unit_strip.get_children():
+			unit_strip.remove_child(child)
+			child.queue_free()
+		if ids.is_empty():
+			label(unit_strip,"Direct control" if direct_mode else "Select residents to issue orders",14)
+		for index in range(1,details.size()):
+			var detail:Array=details[index]
+			var id:int=detail[0]
+			var item:=button(unit_strip,"%s · %d HP"%[detail[1],detail[3]],func():inspect_hud_resident(id))
+			item.tooltip_text="%s • %s"%[detail[1],detail[2]]
+	var soldiers:Array=military.soldiers()
+	var has_soldiers:bool=ids.any(func(id):return id in soldiers)
+	for i in command_row.get_child_count():
+		var command:Button=command_row.get_child(i)
+		command.disabled=ids.is_empty() if i==0 else not has_soldiers
+	map_refresh-=delta
+	if map_refresh>0 and minimap.world==world:return
+	map_refresh=0.15
+	var half_size:=float(custom_map.get("size",256))/2.0
+	if minimap.world!=world or minimap.extent!=half_size:
+		minimap.set_world(world,half_size)
+	minimap.residents=residents
+	minimap.military=military
+	minimap.sites=gameplay.sites if is_instance_valid(gameplay) else []
+	minimap.selected=ids
+	minimap.camera_center=Vector2(focus.x,focus.z) if not direct_mode else Vector2(residents.actors[residents.controlled].position.x,residents.actors[residents.controlled].position.z)
+	minimap.camera_area=Vector2(distance,distance*0.68) if not direct_mode else Vector2.ONE*direct_zoom
+	minimap.queue_redraw()
+
+func inspect_hud_resident(id:int)->void:
+	if not resident_panel.visible:
+		toggle_residents()
+	resident_picker.select(id)
+	show_resident()
 
 func make_settings() -> void:
 	settings_panel=panel_at(450,145,410,415)
@@ -514,6 +639,7 @@ func resume() -> void:
 	hud.show()
 
 func show_menu() -> void:
+	command_move_pending=false
 	kingdom_panel.hide()
 	dungeon_panel.hide()
 	gameplay_panel.hide();template_mode=false
@@ -580,8 +706,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_ESCAPE:
 		if settings_panel.visible: settings_panel.hide(); menu.show()
 		elif running:
-			if template_mode or rally_pending or dragging_units:
-				template_mode=false;rally_pending=false;dragging_units=false;selection_box.hide();feedback("Action cancelled.",true)
+			if template_mode or rally_pending or dragging_units or command_move_pending:
+				template_mode=false;rally_pending=false;dragging_units=false;command_move_pending=false;selection_box.hide();feedback("Action cancelled.",true)
 			elif direct_mode:end_direct()
 			elif gameplay_panel.visible or military_panel.visible or resident_panel.visible or economy_panel.visible or dungeon_panel.visible or construction_panel.visible:
 				for panel in [gameplay_panel,military_panel,resident_panel,economy_panel,dungeon_panel,construction_panel]:panel.hide()
@@ -628,6 +754,18 @@ func _unhandled_input(event: InputEvent) -> void:
 			direct_zoom=clampf(direct_zoom+(1 if event.button_index==MOUSE_BUTTON_WHEEL_DOWN else -1),3,14);update_camera();return
 	if template_mode and event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_RIGHT:
 		template_mode=false;feedback("Placement cancelled.",true);return
+	if command_move_pending and event is InputEventMouseButton and event.pressed:
+		if event.button_index==MOUSE_BUTTON_RIGHT:
+			command_move_pending=false
+			return
+		if event.button_index==MOUSE_BUTTON_LEFT:
+			var destination:=strategy_point(event.position)
+			if destination.is_finite():
+				command_move_pending=false
+				move_selected(destination)
+			else:
+				feedback("Choose dry ground within the map.",false)
+			return
 	if is_instance_valid(gameplay) and not direct_mode and not rally_pending:
 		if event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT:
 			if event.pressed:
@@ -668,6 +806,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			if key_event(event,"Speed %d"%n):speed=n;paused=false
 
 func _process(delta: float) -> void:
+	refresh_placement_marker()
 	if is_instance_valid(dungeons) and dungeons.active>=0:
 		process_dungeon(delta);return
 	if not running and not editor_active: return
@@ -698,6 +837,7 @@ func _process(delta: float) -> void:
 		military.tick(delta*speed)
 		if kingdom!=null:kingdom.tick(delta*speed)
 		if direct_mode and residents.profiles[residents.controlled].health<=0:end_direct()
+	refresh_strategy_hud(delta)
 	military_alert.text=military.message if military.enemies.size()>0 else ("Next raid: %.0f s"%military.next_raid if military.auto_raids else "Automatic raids disabled")
 	if military_panel.visible:
 		refresh_military_stats();refresh_training()
@@ -1147,8 +1287,8 @@ func reset_residents(seed_value:int)->void:
 	if is_instance_valid(resident_picker):refresh_resident_picker()
 
 func make_residents()->void:
-	resident_panel=panel_at(940,80,330,630)
-	var scroll:=ScrollContainer.new();scroll.custom_minimum_size=Vector2(280,575);scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	resident_panel=panel_at(895,80,370,452)
+	var scroll:=ScrollContainer.new();scroll.custom_minimum_size=Vector2(320,410);scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
 	resident_panel.add_child(scroll)
 	var v:=VBoxContainer.new();v.size_flags_horizontal=Control.SIZE_EXPAND_FILL;scroll.add_child(v)
 	label(v,"RESIDENTS / CHARACTER",19)
@@ -1279,9 +1419,9 @@ func reset_economy()->void:
 	if is_instance_valid(economy_panel):economy_panel.hide()
 
 func make_economy()->void:
-	economy_panel=panel_at(930,80,340,600)
+	economy_panel=panel_at(895,80,370,452)
 	var scroll:=ScrollContainer.new()
-	scroll.custom_minimum_size=Vector2(310,560)
+	scroll.custom_minimum_size=Vector2(320,410)
 	scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
 	economy_panel.add_child(scroll)
 	var v:=VBoxContainer.new()
@@ -1375,9 +1515,9 @@ func reset_military()->void:
 	training_picker.clear();military_picker.clear()
 
 func make_military()->void:
-	military_panel=panel_at(900,80,370,600)
+	military_panel=panel_at(895,80,370,452)
 	var scroll:=ScrollContainer.new()
-	scroll.custom_minimum_size=Vector2(310,560)
+	scroll.custom_minimum_size=Vector2(320,410)
 	scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
 	military_panel.add_child(scroll)
 	var v:=VBoxContainer.new();v.size_flags_horizontal=Control.SIZE_EXPAND_FILL;scroll.add_child(v)
@@ -1479,7 +1619,7 @@ func toggle_military()->void:
 	if military_panel.visible:
 		refresh_military_picker();auto_raid_check.set_pressed_no_signal(military.auto_raids);refresh_military_stats()
 
-func strategy_point(screen:Vector2)->Vector2:
+func strategy_point(screen:Vector2,require_dry:bool=true)->Vector2:
 	var origin:=camera.project_ray_origin(screen)
 	var ray:=camera.project_ray_normal(screen)
 	if absf(ray.y)<.001:return Vector2.INF
@@ -1490,7 +1630,7 @@ func strategy_point(screen:Vector2)->Vector2:
 	var hit:=origin+ray*t
 	var point:=Vector2(hit.x,hit.z)
 	var bound:float=float(custom_map.get("size",256))/2-2
-	if t<0 or absf(point.x)>bound or absf(point.y)>bound or not military.dry(point):return Vector2.INF
+	if t<0 or absf(point.x)>bound or absf(point.y)>bound or (require_dry and not military.dry(point)):return Vector2.INF
 	return point
 
 func military_test()->void:
@@ -1579,12 +1719,14 @@ func reset_gameplay(seed_value:int,fresh:bool)->void:
 	refresh_resident_picker()
 
 func make_gameplay()->void:
-	gameplay_panel=panel_at(895,140,370,390)
-	var scroll:=ScrollContainer.new();scroll.custom_minimum_size=Vector2(320,350);scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED;gameplay_panel.add_child(scroll)
+	gameplay_panel=panel_at(895,80,370,452)
+	var scroll:=ScrollContainer.new();scroll.custom_minimum_size=Vector2(320,410);scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED;gameplay_panel.add_child(scroll)
 	var v:=VBoxContainer.new();v.size_flags_horizontal=Control.SIZE_EXPAND_FILL;scroll.add_child(v)
 	gameplay_title=label(v,"BUILDING",20)
 	gameplay_details=label(v,"",15);gameplay_details.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	template_category=choice(v,["All buildings"]+BUILD_CATEGORIES.keys())
 	template_picker=choice(v,Gameplay.TEMPLATES.keys())
+	template_category.item_selected.connect(func(_index):filter_build_templates())
 	template_picker.item_selected.connect(func(_i):refresh_template())
 	template_rotation=choice(v,["0°","90°","180°","270°"])
 	template_place=button(v,"Place selected blueprint",func():template_mode=true;gameplay_notice.text="Click open terrain to place.")
@@ -1614,9 +1756,45 @@ func open_templates()->void:
 	military_panel.hide();resident_panel.hide();economy_panel.hide();construction_panel.hide();building=false;rally_pending=false
 	gameplay_panel.show();site_idx=-1;template_mode=false
 	gameplay_title.text="BUILD TEMPLATES"
-	template_picker.show();template_rotation.show();template_place.show()
+	template_category.show();template_picker.show();template_rotation.show();template_place.show()
 	site_crop.hide();site_troop.hide();site_assign.hide();site_train.hide();site_repair.hide();site_count.hide()
 	refresh_template();gameplay_notice.text="Select a structure, then place its blueprint."
+
+func filter_build_templates()->void:
+	var category:=template_category.get_item_text(template_category.selected)
+	var kinds:Array=BUILD_CATEGORIES.get(category,Gameplay.TEMPLATES.keys())
+	template_picker.clear()
+	for kind in kinds:
+		template_picker.add_item(kind)
+	template_picker.select(0)
+	refresh_template()
+
+func refresh_placement_marker()->void:
+	if not is_instance_valid(placement_marker):
+		placement_marker=MeshInstance3D.new()
+		var outline:=BoxMesh.new()
+		outline.size=Vector3(7.5,.08,6.0)
+		placement_marker.mesh=outline
+		placement_material=StandardMaterial3D.new()
+		placement_material.transparency=BaseMaterial3D.TRANSPARENCY_ALPHA
+		placement_material.shading_mode=BaseMaterial3D.SHADING_MODE_UNSHADED
+		placement_marker.material_override=placement_material
+		placement_marker.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(placement_marker)
+		placement_marker.hide()
+	if not running or not template_mode or not gameplay_panel.visible or kingdom_panel.visible or direct_mode:
+		placement_marker.hide()
+		return
+	var point:=strategy_point(get_viewport().get_mouse_position(),false)
+	if not point.is_finite():
+		placement_marker.hide()
+		return
+	var kind:=template_picker.get_item_text(template_picker.selected)
+	var valid:bool=gameplay.placement_error(kind,point).is_empty()
+	placement_material.albedo_color=Color(0.45,0.84,0.43,.48) if valid else Color(0.86,0.27,0.24,.52)
+	placement_marker.position=Vector3(point.x,world.height(point.x,point.y)+.4,point.y)
+	placement_marker.rotation.y=float(template_rotation.selected)*PI/2
+	placement_marker.show()
 
 func refresh_template()->void:
 	if not is_instance_valid(gameplay) or site_idx>=0:return
@@ -1628,7 +1806,7 @@ func open_site(idx:int)->void:
 	site_idx=idx;template_mode=false
 	military_panel.hide();resident_panel.hide();economy_panel.hide();construction_panel.hide();building=false
 	gameplay_panel.show()
-	template_picker.hide();template_rotation.hide();template_place.hide()
+	template_category.hide();template_picker.hide();template_rotation.hide();template_place.hide()
 	var s:Dictionary=gameplay.sites[idx]
 	site_crop.visible=s.kind=="Farmland" and s.complete
 	if site_crop.visible:site_crop.select(Gameplay.CROPS.keys().find(s.crop))
@@ -1674,6 +1852,14 @@ func refresh_site()->void:
 	if s.complete and not s.destroyed and ((s.kind=="Barracks" and not site_train.visible) or (s.kind=="Farmland" and not site_crop.visible) or (site_assign.visible and gameplay.required_role(s).is_empty())):open_site(site_idx);return
 	gameplay_details.text=detail
 
+func move_selected(p:Vector2)->void:
+	military.order(gameplay.selected_ids,"Rally",p)
+	for i in gameplay.selected_ids:
+		if i<0 or i>=residents.profiles.size() or residents.away.has(i) or residents.profiles[i].health<=0 or residents.profiles[i].role in Gameplay.MILITARY:continue
+		if gameplay.jobs.get(i,{}).get("cargo",0)>0 or gameplay.jobs.get(i,{}).get("kind")=="train":continue
+		gameplay.jobs.erase(i);gameplay.paths.erase(i);gameplay.move_orders[i]=p;residents.profiles[i].job="Hold"
+	feedback("Move order issued to selected units.",true)
+
 func world_click(e:InputEventMouseButton)->void:
 	var p:=strategy_point(e.position)
 	if not p.is_finite():return
@@ -1708,12 +1894,7 @@ func world_click(e:InputEventMouseButton)->void:
 				if gameplay.assign_one(i,nearest):assigned+=1
 			feedback("%d residents assigned."%assigned,assigned>0)
 		else:
-			military.order(gameplay.selected_ids,"Rally",p)
-			for i in gameplay.selected_ids:
-				if i>=residents.profiles.size() or residents.profiles[i].health<=0 or residents.profiles[i].role in Gameplay.MILITARY:continue
-				if gameplay.jobs.get(i,{}).get("cargo",0)>0 or gameplay.jobs.get(i,{}).get("kind")=="train":continue
-				gameplay.jobs.erase(i);gameplay.paths.erase(i);gameplay.move_orders[i]=p;residents.profiles[i].job="Hold"
-			feedback("Move order issued to selected units.",true)
+			move_selected(p)
 		return
 	if person>=0 and (nearest<0 or e.shift_pressed):
 		if not e.shift_pressed:gameplay.selected_ids.clear()
@@ -1870,8 +2051,14 @@ func reset_dungeons(seed_value:int)->void:
 	dungeons=Dungeons.new();world.add_child(dungeons);dungeons.setup(world,residents,economy,seed_value)
 
 func make_dungeons()->void:
-	dungeon_panel=panel_at(895,140,370,510)
-	var v:=VBoxContainer.new();dungeon_panel.add_child(v)
+	dungeon_panel=panel_at(895,80,370,452)
+	var scroll:=ScrollContainer.new()
+	scroll.custom_minimum_size=Vector2(320,410)
+	scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	dungeon_panel.add_child(scroll)
+	var v:=VBoxContainer.new()
+	v.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	scroll.add_child(v)
 	label(v,"DUNGEON EXPEDITIONS",20)
 	dungeon_choice=choice(v,Dungeons.TIERS)
 	dungeon_choice.item_selected.connect(func(_i):refresh_dungeon_panel())
@@ -2245,3 +2432,37 @@ func controls_test()->void:
 	e.keycode=KEY_ESCAPE;e.physical_keycode=KEY_ESCAPE;_unhandled_input(e);assert(not template_mode and running)
 	controls_config.bindings=Controls.DEFAULTS.duplicate(true)
 	print("CONTROLS_PASS");get_tree().quit()
+
+
+func interface_test()->void:
+	new_world(42)
+	resume()
+	paused=true
+	await get_tree().process_frame
+	await get_tree().process_frame
+	assert(minimap.terrain!=null and minimap.size.x>0)
+	assert(minimap.get_parent().get_parent().get_rect().end.y<=720)
+	assert(command_row.get_parent().get_parent().get_parent().get_rect().end.y<=720)
+	assert(resource_bar.get_parent().get_parent().get_rect().end.x<=1280)
+	assert(command_row.get_parent().get_parent().get_parent().get_rect().end.x<=1280)
+	var click:=InputEventMouseButton.new()
+	click.button_index=MOUSE_BUTTON_LEFT
+	click.pressed=true
+	click.position=minimap.size*Vector2(0.75,0.25)
+	minimap._gui_input(click)
+	assert(Vector2(focus.x,focus.z).is_equal_approx(Vector2(64,-64)))
+	gameplay.selected_ids=[1,2]
+	refresh_strategy_hud(0.2)
+	assert(unit_strip.get_child_count()==2)
+	assert(not command_row.get_child(1).disabled)
+	command_row.get_child(1).pressed.emit()
+	assert(military.orders[1].kind=="Hold")
+	open_templates()
+	template_category.select(2)
+	filter_build_templates()
+	assert(template_picker.get_item_text(0)=="Farmland")
+	assert(gameplay.placement_error("House",Vector2.ZERO)!="")
+	await get_tree().process_frame
+	assert(gameplay_panel.get_rect().end.y<=544)
+	print("INTERFACE_PASS")
+	get_tree().quit()

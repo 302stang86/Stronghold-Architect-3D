@@ -83,3 +83,10 @@ Press **L** or select **Kingdom** in the settlement HUD. Each seed generates 7�
 
 ## Phase 9.1 — Controls foundation
 Settings → Customize controls: choose Strategy, Character, Dungeon or Editor, select an action and press a replacement key. Conflicts and reserved keys are rejected; controls and mouse sensitivity are saved independently of settlements. Defaults: F1–F3 game speed, 1–9 recall groups and Ctrl+1–9 assign groups, Home centers the map, R rotates an active blueprint, H holds selected troops. Escape cancels placement/rally/drag, closes panels, clears selection, then returns to menu; right-click cancels a blueprint. Shift-click toggles unit selection and allows repeated blueprint placement; middle mouse drag rotates/tilts the strategy camera (rotates the dungeon camera). Direct and dungeon combat support left-click or F, and the direct follow camera supports wheel zoom. Barracks remain the training interface. The larger HUD redesign, minimap, orders/formation systems, advanced character movement, and other optional gameplay systems remain scheduled for subsequent updates.
+
+## Phase 9.2 — Settlement interface
+The top bar shows resources, population, clock, pause, speed, save, and menu. Click the resource totals for the economy panel. The bottom bar opens settlement tools and shows the names and health of selected residents. Click a resident entry to inspect their profile. The command buttons move residents or hold and defend with soldiers. Right-click world orders remain available.
+
+Click the minimap to recenter the camera. Gold marks deposits, pale squares mark structures, green marks residents, red marks enemies, and the white outline indicates the approximate area in view.
+
+Building templates can be filtered by category. A rotating footprint appears during placement and changes color based on the same checks used to place the blueprint.

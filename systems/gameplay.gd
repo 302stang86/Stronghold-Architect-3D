@@ -172,7 +172,7 @@ func site_name(s:Dictionary)->String:
 	var names={"ore":"Iron vein","gold_ore":"Gold vein","silver_ore":"Silver vein","copper_ore":"Copper vein","wood":"Timber grove","stone":"Stone quarry","food":"Wild berries","fish":"Fishing spot","clay":"Clay deposit"}
 	return names.get(s.kind,s.kind)+(" • rubble" if s.get("destroyed",false) else " • blueprint" if not s.complete else " • damaged" if s.get("health",max_health(s.kind))<max_health(s.kind)*.5 and not RESOURCES.has(s.kind) else "")
 
-func place(kind:String,p:Vector2,rotation:int=0)->String:
+func placement_error(kind:String,p:Vector2)->String:
 	if not TEMPLATES.has(kind):return "Unknown template."
 	if sites.size()>=150:return "Site limit reached."
 	if not military.dry(p):return "Choose dry land."
@@ -182,6 +182,13 @@ func place(kind:String,p:Vector2,rotation:int=0)->String:
 	if not ground.has_method("has_natural_water") and absf(p.x)<25 and absf(p.y)<25:return "Place templates outside the existing keep walls."
 	var cost:Array=TEMPLATES[kind]
 	if economy.amount("wood")<cost[0] or economy.amount("stone")<cost[1]:return "Need %d wood and %d stone."%[cost[0],cost[1]]
+	return ""
+
+func place(kind:String,p:Vector2,rotation:int=0)->String:
+	var error:=placement_error(kind,p)
+	if not error.is_empty():
+		return error
+	var cost:Array=TEMPLATES[kind]
 	economy.spend("wood",cost[0]);economy.spend("stone",cost[1])
 	var idx:=add_site(kind,p,false)
 	sites[idx].rotation=posmod(rotation,4);visuals[idx].rotation.y=float(sites[idx].rotation)*PI/2
