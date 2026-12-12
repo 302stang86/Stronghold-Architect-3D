@@ -57,6 +57,11 @@ var kingdom_map:Control
 var kingdom_info:Label
 var kingdom_army:ItemList
 var kingdom_goods:OptionButton
+var kingdom_quantity:SpinBox
+var kingdom_buy:Button
+var kingdom_sell:Button
+var kingdom_mission_board:ItemList
+var kingdom_board_signature:Array=[]
 var kingdom_target:=1
 var kingdom_buttons:Array[Button]=[]
 const Dungeons = preload("res://systems/dungeons.gd")
@@ -2922,7 +2927,13 @@ func make_kingdom()->void:
 	label(left,"KINGDOM MAP • select a territory",20)
 	kingdom_map=Control.new();kingdom_map.custom_minimum_size=Vector2(650,460);left.add_child(kingdom_map)
 	kingdom_map.draw.connect(draw_kingdom)
-	var right:=VBoxContainer.new();right.custom_minimum_size.x=490;row.add_child(right)
+	var right_scroll:=ScrollContainer.new()
+	right_scroll.custom_minimum_size=Vector2(490,490)
+	right_scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	row.add_child(right_scroll)
+	var right:=VBoxContainer.new()
+	right.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	right_scroll.add_child(right)
 	var header:=HBoxContainer.new();right.add_child(header)
 	label(header,"Territory management",20)
 	button(header,"Close (L)",func():kingdom_panel.hide())
@@ -2933,11 +2944,25 @@ func make_kingdom()->void:
 	button(actions,"Build outpost",func():kingdom_action("Outpost"))
 	var trade_row:=HBoxContainer.new();right.add_child(trade_row)
 	kingdom_goods=choice(trade_row,Kingdom.GOODS)
-	button(trade_row,"Buy 20",func():kingdom_action("Buy"))
-	button(trade_row,"Sell 20",func():kingdom_action("Sell"))
+	kingdom_quantity=SpinBox.new()
+	kingdom_quantity.min_value=5
+	kingdom_quantity.max_value=50
+	kingdom_quantity.step=5
+	kingdom_quantity.value=20
+	kingdom_quantity.tooltip_text="Units to trade"
+	trade_row.add_child(kingdom_quantity)
+	kingdom_buy=button(trade_row,"Buy",func():kingdom_action("Buy"))
+	kingdom_sell=button(trade_row,"Sell",func():kingdom_action("Sell"))
 	label(right,"Expedition army • select soldiers (5 food each)",15)
 	kingdom_army=ItemList.new();kingdom_army.select_mode=ItemList.SELECT_MULTI;kingdom_army.custom_minimum_size.y=95;right.add_child(kingdom_army)
 	button(right,"Send army to rival",func():kingdom_action("Attack"))
+	label(right,"Kingdom-wide mission board",15)
+	kingdom_mission_board=ItemList.new()
+	kingdom_mission_board.custom_minimum_size.y=100
+	kingdom_mission_board.item_activated.connect(func(index):
+		kingdom_target=kingdom_mission_board.get_item_metadata(index)
+		refresh_kingdom())
+	right.add_child(kingdom_mission_board)
 	kingdom_panel.hide()
 
 func draw_kingdom()->void:
@@ -2992,7 +3017,24 @@ func refresh_kingdom()->void:
 	for m in kingdom.missions:
 		if m.target==kingdom_target:report+="%s: %.0fs • %d units/cargo\n"%[m.kind,m.time,m.ids.size()+m.amount]
 	var good:String=kingdom_goods.get_item_text(kingdom_goods.selected)
-	kingdom_info.text=report+"Buy %d / sell %d gold • Outpost: 40 wood, 30 stone, 20 gold\n"%[Kingdom.PRICE[good],Kingdom.PRICE[good]-3]+kingdom.notice
+	var quantity:=int(kingdom_quantity.value)
+	kingdom_buy.text="Buy • %dg"%kingdom.trade_price(good,quantity,true)
+	kingdom_sell.text="Sell • %dg"%kingdom.trade_price(good,quantity,false)
+	kingdom_info.text=report+"Outpost: 40 wood, 30 stone, 20 gold\n"+kingdom.notice
+	var mission_rows:Array=[]
+	for mission in kingdom.missions:
+		var timing:="At storage" if mission.time<=0.0 else "%d s"%ceili(mission.time)
+		var cargo:=" • %d %s"%[mission.amount,mission.good] if mission.amount>0 else ""
+		mission_rows.append([mission.target,"%s • %s • %s%s"%[kingdom.regions[mission.target].name,mission.kind,timing,cargo]])
+	if mission_rows!=kingdom_board_signature or kingdom_mission_board.item_count==0:
+		kingdom_board_signature=mission_rows
+		kingdom_mission_board.clear()
+		if mission_rows.is_empty():
+			kingdom_mission_board.add_item("No active expeditions or shipments.")
+			kingdom_mission_board.set_item_disabled(0,true)
+		for item in mission_rows:
+			kingdom_mission_board.add_item(item[1])
+			kingdom_mission_board.set_item_metadata(kingdom_mission_board.item_count-1,item[0])
 	kingdom_map.queue_redraw()
 
 func kingdom_action(action:String)->void:
@@ -3000,7 +3042,7 @@ func kingdom_action(action:String)->void:
 	match action:
 		"Alliance":err=kingdom.negotiate(kingdom_target)
 		"Outpost":err=kingdom.establish(kingdom_target)
-		"Buy","Sell":err=kingdom.trade(kingdom_target,kingdom_goods.get_item_text(kingdom_goods.selected),action=="Buy")
+		"Buy","Sell":err=kingdom.trade(kingdom_target,kingdom_goods.get_item_text(kingdom_goods.selected),action=="Buy",int(kingdom_quantity.value))
 		"Attack":
 			var ids:Array=[]
 			for i in kingdom_army.get_selected_items():ids.append(kingdom_army.get_item_metadata(i))

@@ -35,15 +35,22 @@ func negotiate(i:int)->String:
 	if r.relation=="Allied":return "Already allied."
 	if not economy.spend("gold",20):return "Need 20 gold."
 	r.relation="Allied";notice="Alliance agreed with "+r.name;return ""
-func trade(i:int,good:String,buy:bool)->String:
+func trade_price(good:String,quantity:int,buy:bool)->int:
+	if not PRICE.has(good) or quantity<5 or quantity>50:return 0
+	var full_batch:int=PRICE[good] if buy else int(PRICE[good])-3
+	var scaled:=float(full_batch*quantity)/20.0
+	return ceili(scaled) if buy else floori(scaled)
+
+func trade(i:int,good:String,buy:bool,quantity:int=20)->String:
 	if not available(i) or not GOODS.has(good) or regions[i].owner=="Home" or busy(i):return "Trade route unavailable."
 	if regions[i].owner=="Rival" and regions[i].relation!="Allied":return "Negotiate an alliance first."
-	var cost:int=PRICE[good]
+	if quantity<5 or quantity>50:return "Choose a trade quantity from 5 to 50."
+	var cost:=trade_price(good,quantity,buy)
 	if buy:
 		if not economy.spend("gold",cost):return "Need %d gold."%cost
 	else:
-		if not economy.spend(good,20):return "Need 20 "+good+"."
-	missions.append({"kind":"Buy" if buy else "Sell","target":i,"time":30.0,"ids":[],"good":good if buy else "gold","amount":20 if buy else cost-3})
+		if not economy.spend(good,quantity):return "Need %d %s."%[quantity,good]
+	missions.append({"kind":"Buy" if buy else "Sell","target":i,"time":30.0,"ids":[],"good":good if buy else "gold","amount":quantity if buy else cost})
 	notice="Caravan dispatched.";return ""
 func establish(i:int)->String:
 	if not available(i) or regions[i].owner!="Neutral" or busy(i):return "Choose an unoccupied neutral territory."
@@ -59,7 +66,7 @@ func invade(i:int,ids:Array)->String:
 	if chosen.is_empty():return "Select available soldiers."
 	if not economy.spend("food",5*chosen.size()):return "Need 5 food per soldier."
 	for id in chosen:
-		residents.away[id]=true;residents.actors[id].hide();military.orders.erase(id);gameplay.move_orders.erase(id);gameplay.selected_ids.erase(id)
+		residents.away[id]=true;residents.actors[id].hide();military.orders.erase(id);gameplay.move_orders.erase(id);gameplay.move_queue.erase(id);gameplay.clear_travel(id);gameplay.selected_ids.erase(id)
 	missions.append({"kind":"Attack","target":i,"time":35.0,"ids":chosen,"good":"","amount":0});notice="Army marching to "+regions[i].name;return ""
 func tick(dt:float)->void:
 	for i in range(1,regions.size()):
