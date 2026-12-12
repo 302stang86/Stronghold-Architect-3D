@@ -4,6 +4,7 @@ const GOODS=["wood","stone","food","iron"]
 const PRICE={"wood":12,"stone":15,"food":10,"iron":25}
 var regions:Array=[]
 var missions:Array=[]
+var completed_trades:=0
 var residents:Node3D
 var economy:RefCounted
 var gameplay:Node3D
@@ -98,12 +99,15 @@ func tick(dt:float)->void:
 				# Wait at the home storage if full; no cargo is lost.
 				m.amount-=economy.produce(m.good,m.amount)
 				if m.amount>0:continue
+				if m.kind in ["Buy","Sell"]:completed_trades+=1
 				notice="Caravan delivered from "+r.name
 		missions.erase(m)
 func snapshot()->Dictionary:
-	return {"version":1,"regions":regions.duplicate(true),"missions":missions.duplicate(true)}
+	return {"version":1,"regions":regions.duplicate(true),"missions":missions.duplicate(true),"completed_trades":completed_trades}
 static func valid(d:Variant)->bool:
 	if not d is Dictionary or d.get("version")!=1 or not d.get("regions") is Array or not d.get("missions") is Array:return false
+	var delivered:Variant=d.get("completed_trades",0)
+	if not delivered is int or delivered<0:return false
 	if d.regions.size()<7 or d.regions.size()>13 or d.missions.size()>40:return false
 	for r in d.regions:
 		if not r is Dictionary or not r.get("name") is String or not r.get("pos") is Vector2 or not r.pos.is_finite() or r.get("owner") not in ["Home","Neutral","Rival"] or r.get("relation") not in ["Neutral","Allied"] or r.get("good") not in GOODS:return false
@@ -119,6 +123,7 @@ static func valid(d:Variant)->bool:
 			used.append(id)
 	return true
 func restore(d:Dictionary)->void:
+	completed_trades=d.get("completed_trades",0)
 	regions=d.regions.duplicate(true);missions=d.missions.duplicate(true)
 	for m in missions:
 		for id in m.ids.duplicate():

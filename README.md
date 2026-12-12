@@ -105,3 +105,6 @@ Generated forests use instanced rendering. Resident geometry and materials are r
 Open **Saved settlements** from the main menu or **Saves** in-game. The original save is Slot 1. Saving or loading a manual slot makes it the target for the quick-save key. The separate Autosave entry updates every 90 seconds of unpaused settlement play when enabled. If a primary is damaged, the load screen shows when a backup can be recovered. Existing saves stay compatible.
 
 The site panel lists workers' current activity, including blocked routes, unavailable storage and training time. Barracks show eligible recruits and can use an alternative approach when the preferred entrance is obstructed. Move and attack-move use the same arrival distance as physical navigation. A waypoint that remains obstructed reports the problem and advances the queue.
+
+## Phase 12 — Scenarios and Windows edition
+Choose Scenarios from the main menu. First Settlement teaches housing, construction, and troop training. Hold the Keep starts a siege on command. The Lost Cache requires banking the final guardian chest. Beyond the Walls requires an alliance, an outpost, and a delivered trade. Difficulty changes the siege force, dungeon tier, or starting funds where applicable. Scenario progress is saved with the settlement. The Windows ZIP contains the game executable and a quick-start guide.

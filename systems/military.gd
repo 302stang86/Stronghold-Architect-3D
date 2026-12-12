@@ -144,10 +144,10 @@ func make_enemy(p:Dictionary)->Node3D:
 	a.position=Vector3(p.x,ground.height(p.x,p.z),p.z)
 	return a
 
-func spawn_raid(force_siege:bool=false)->bool:
+func spawn_raid(force_siege:bool=false,siege_size:int=3)->bool:
 	if not enemies.is_empty() or (raid_size==0 and not force_siege):return false
 	raids+=1
-	for i in (3 if force_siege else mini(raid_size,2+raids)):
+	for i in (clampi(siege_size,3,6) if force_siege else mini(raid_size,2+raids)):
 		var pos:=spawnpoint(i)
 		var kind: String="Raider"
 		if physical and (force_siege or raids>=2) and i==0:kind="Battering ram" if raids%2==0 else "Catapult"

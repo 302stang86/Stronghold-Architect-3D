@@ -1,0 +1,26 @@
+STRONGHOLD ARCHITECT 3D
+Phase 12 • Windows x64
+
+Extract the entire ZIP, then run StrongholdArchitect3D.exe.
+
+Choose Scenarios for First Settlement, Hold the Keep, The Lost Cache,
+or Beyond the Walls. Choose New settlement for the seeded sandbox.
+
+STRATEGY
+WASD moves the camera. Q/E rotate. Mouse wheel zooms.
+Left-click selects. Drag to select several residents.
+Right-click sends units to a destination or assigns them to a work site.
+Shift + right-click on open ground queues a waypoint.
+Click buildings for construction, work, repair, or training options.
+Space pauses or resumes. F1/F2/F3 set speed. F5 saves to the active slot.
+Customize bindings in Settings > Customize controls.
+
+DIRECT CONTROL AND DUNGEONS
+C takes control of a selected resident or returns to strategy.
+F or left-click attacks. In a dungeon, E interacts with chests and exits.
+Return to the settlement to save or bank dungeon loot.
+
+SAVES AND PERFORMANCE
+The Saves menu offers three manual slots and a separate autosave.
+Existing local saves appear in Slot 1. No sign-in is required.
+Settings includes toggles for dynamic shadows and detailed surfaces.

@@ -163,6 +163,18 @@ var map_file: FileDialog
 var custom_map := {}
 var parked_camera := {}
 var camera: Camera3D
+const Scenarios=preload("res://systems/scenarios.gd")
+var scenario:RefCounted
+var scenario_menu:Control
+var scenario_selection:OptionButton
+var scenario_difficulty:OptionButton
+var scenario_description:Label
+var objective_panel:Control
+var objective_title:Label
+var objective_detail:Label
+var siege_start_button:Button
+var objective_toggle:Button
+var objectives_hidden:=false
 const Visuals=preload("res://systems/visuals.gd")
 var sun: DirectionalLight3D
 var scene_environment:Environment
@@ -243,6 +255,7 @@ func _ready() -> void:
 	make_dungeons()
 	make_kingdom()
 	make_saves_panel()
+	make_scenario_menu()
 	selection_box=ColorRect.new();selection_box.color=Color(.5,.85,.4,.22);selection_box.mouse_filter=Control.MOUSE_FILTER_IGNORE;ui.add_child(selection_box);selection_box.hide()
 	# Older regression tests still exercise historical lower-level subsystems.
 	legacy_test=Array(OS.get_cmdline_user_args()).any(func(a):return a in ["--smoke-test","--persistence-write","--persistence-read","--map-test","--construction-test","--resident-test","--economy-test","--military-test"])
@@ -266,6 +279,8 @@ func _ready() -> void:
 		call_deferred("economy_test")
 	elif "--military-test" in OS.get_cmdline_user_args():
 		call_deferred("military_test")
+	elif "--scenario-test" in OS.get_cmdline_user_args():
+		call_deferred("scenario_test")
 	elif "--reliability-test" in OS.get_cmdline_user_args():
 		call_deferred("reliability_test")
 	elif "--visual-test" in OS.get_cmdline_user_args():
@@ -318,13 +333,13 @@ func panel_at(x: float,y: float,w: float,h: float) -> PanelContainer:
 	return p
 
 func make_menu() -> void:
-	menu=panel_at(28,35,410,490)
+	menu=panel_at(28,22,410,650)
 	var v:=VBoxContainer.new()
 	v.add_theme_constant_override("separation",5)
 	menu.add_child(v)
 	label(v,"STRONGHOLD",38)
 	label(v,"ARCHITECT 3D",30)
-	label(v,"PLAYABILITY UPDATE  •  v1.10",14)
+	label(v,"WINDOWS EDITION  •  v1.20",14)
 	label(v,"Establish your medieval settlement.",17)
 	label(v,"World seed",16)
 	seed_input=LineEdit.new()
@@ -334,6 +349,7 @@ func make_menu() -> void:
 	label(v,"Difficulty",14)
 	difficulty_picker=choice(v,Gameplay.DIFFICULTIES);difficulty_picker.select(1)
 	button(v,"New settlement",start_from_seed)
+	button(v,"Scenarios",open_scenario_menu)
 	button(v,"Resume current settlement",resume)
 	button(v,"Saved settlements",open_saves_panel)
 	button(v,"Map editor",open_editor)
@@ -402,6 +418,9 @@ func refresh_save_slot()->void:
 	if valid or backup:
 		var day:=int(float(save.get_value("settlement","day_seconds"))/600.0)+1
 		save_slot_info.text="Seed %d • Day %d"%[save.get_value("settlement","seed"),day]
+		if save.has_section_key("settlement","scenario"):
+			var mode:Dictionary=save.get_value("settlement","scenario")
+			save_slot_info.text+="\n"+Scenarios.CATALOG[mode.id].title
 		if backup:save_slot_info.text+="\nBackup available. Loading recovers this save."
 	else:
 		save_slot_info.text="Save is damaged." if FileAccess.file_exists(path) or FileAccess.file_exists(path+".bak") else "Empty slot."
@@ -474,6 +493,10 @@ func make_hud() -> void:
 	button(navigation,"Dungeons",open_dungeon_panel)
 	button(navigation,"Kingdom",open_kingdom)
 	idle_workers_button=button(navigation,"Idle workers",select_idle_worker)
+	objective_toggle=button(navigation,"Objectives",func():
+		objectives_hidden=not objectives_hidden
+		refresh_objectives())
+	objective_toggle.hide()
 	button(navigation,"Center camera",func(): focus=Vector3.ZERO;distance=72;yaw=0.65;update_camera())
 	return_strategy=button(navigation,"Return to strategy",end_direct)
 	return_strategy.hide()
@@ -602,6 +625,107 @@ func inspect_hud_resident(id:int)->void:
 	resident_picker.select(id)
 	show_resident()
 
+func make_scenario_menu()->void:
+	scenario_menu=panel_at(28,34,475,420)
+	var column:=VBoxContainer.new()
+	column.add_theme_constant_override("separation",10)
+	scenario_menu.add_child(column)
+	label(column,"Scenarios",26)
+	var names:Array=[]
+	for entry in Scenarios.CATALOG.values():names.append(entry.title)
+	scenario_selection=choice(column,names)
+	scenario_selection.item_selected.connect(func(_index):describe_scenario())
+	scenario_description=label(column,"",16)
+	scenario_description.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	scenario_description.custom_minimum_size.y=84
+	label(column,"Difficulty",14)
+	scenario_difficulty=choice(column,Gameplay.DIFFICULTIES)
+	scenario_difficulty.item_selected.connect(func(_index):describe_scenario())
+	button(column,"Start scenario",start_selected_scenario)
+	button(column,"Back",func():scenario_menu.hide();menu.show())
+	scenario_menu.hide()
+
+	objective_panel=panel_at(14,86,358,120)
+	objective_panel.reparent(hud)
+	var content:=VBoxContainer.new()
+	objective_panel.add_child(content)
+	objective_title=label(content,"",18)
+	objective_detail=label(content,"",15)
+	objective_detail.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	siege_start_button=button(content,"Begin siege",begin_scenario_siege)
+	objective_panel.hide()
+
+func open_scenario_menu()->void:
+	scenario_difficulty.select(difficulty_picker.selected)
+	describe_scenario()
+	menu.hide()
+	scenario_menu.show()
+
+func describe_scenario()->void:
+	var key:String=Scenarios.CATALOG.keys()[scenario_selection.selected]
+	var info:Dictionary=Scenarios.CATALOG[key]
+	var description:String=info.summary
+	if key=="guided":
+		description+="\nAutomatic raids are disabled during the guide."
+	elif key=="dungeon":
+		var tier:=clampi(scenario_difficulty.selected-1,0,2)+1
+		description+="\nTier %d. Dungeon guardians are active at every difficulty."%tier
+	elif key=="siege":
+		description+="\nThe scripted siege runs at every difficulty."
+	scenario_description.text=description
+
+func start_selected_scenario()->void:
+	var key:String=Scenarios.CATALOG.keys()[scenario_selection.selected]
+	setup_scenario(key,scenario_difficulty.selected)
+
+func setup_scenario(key:String,difficulty:int)->void:
+	new_world(Scenarios.CATALOG[key].seed)
+	gameplay.set_difficulty(difficulty)
+	scenario=Scenarios.new()
+	scenario.start(key)
+	military.auto_raids=false
+	match key:
+		"guided":
+			economy.set_amount("wood",160)
+			economy.set_amount("stone",120)
+		"siege":
+			for i in [8,9]:
+				gameplay.jobs.erase(i)
+				military.finish_training(i,"Archer" if i==8 else "Spearman")
+			for i in military.soldiers():
+				residents.profiles[i].outfit="Chainmail"
+				residents.update_model(i)
+			military.order(military.soldiers(),"Hold",Vector2.ZERO)
+		"dungeon":
+			var tier:=clampi(difficulty-1,0,2)
+			dungeons.discover(tier)
+			for i in [1,2,8,9]:
+				gameplay.jobs.erase(i)
+				military.finish_training(i,"Archer" if i in [8,9] else "Swordsman")
+				residents.profiles[i].outfit="Plate armor" if tier>=1 else "Chainmail"
+				residents.update_model(i)
+			gameplay.selected_ids=[1,2,8,9]
+		"kingdom":
+			economy.set_amount("gold",[240,220,180,150][difficulty])
+	resume()
+	refresh_objectives()
+
+func begin_scenario_siege()->void:
+	if scenario==null or scenario.id!="siege" or scenario.step!=0 or scenario.result!="active":
+		return
+	if military.spawn_raid(true,[3,3,4,5][gameplay.difficulty]):
+		scenario.rally_raid_started()
+		paused=false
+		refresh_objectives()
+
+func refresh_objectives()->void:
+	objective_toggle.visible=scenario!=null and not direct_mode
+	objective_panel.visible=scenario!=null and not objectives_hidden and not direct_mode and not kingdom_panel.visible
+	if scenario==null:return
+	objective_title.text=scenario.title()
+	objective_detail.text=scenario.instructions(gameplay.difficulty)
+	siege_start_button.visible=scenario.id=="siege" and scenario.step==0 and scenario.result=="active"
+
 func make_settings() -> void:
 	settings_panel=panel_at(450,125,410,470)
 	var v:=VBoxContainer.new()
@@ -654,6 +778,8 @@ func open_settings() -> void:
 	settings_panel.show()
 
 func new_world(value: int) -> void:
+	scenario=null
+	objectives_hidden=false
 	autosave_elapsed=0.0
 	custom_map={}
 	if is_instance_valid(world):
@@ -699,10 +825,11 @@ func save_game(destination:String="",automatic:bool=false) -> bool:
 		dungeon_status.text="Return to the settlement before saving."
 		return false
 	var snapshot:=ConfigFile.new()
-	snapshot.set_value("settlement","version",11 if kingdom!=null else 10 if is_instance_valid(dungeons) else 9 if is_instance_valid(gameplay) else 7)
+	snapshot.set_value("settlement","version",12 if scenario!=null else 11 if kingdom!=null else 10 if is_instance_valid(dungeons) else 9 if is_instance_valid(gameplay) else 7)
 	if is_instance_valid(gameplay):snapshot.set_value("settlement","gameplay",gameplay.snapshot())
 	if is_instance_valid(dungeons):snapshot.set_value("settlement","dungeons",dungeons.snapshot())
 	if kingdom!=null:snapshot.set_value("settlement","kingdom",kingdom.snapshot())
+	if scenario!=null:snapshot.set_value("settlement","scenario",scenario.snapshot())
 	snapshot.set_value("settlement","military",military.snapshot())
 	snapshot.set_value("settlement","economy",economy.snapshot())
 	snapshot.set_value("settlement","residents",residents.snapshot())
@@ -766,6 +893,9 @@ func load_game(source:String="") -> void:
 			gameplay.difficulty=1 if military.auto_raids else 0
 	if is_instance_valid(dungeons) and snapshot.get_value("settlement","version")>=10:dungeons.restore(snapshot.get_value("settlement","dungeons"))
 	if kingdom!=null and snapshot.get_value("settlement","version")>=11:kingdom.restore(snapshot.get_value("settlement","kingdom"))
+	if snapshot.get_value("settlement","version")>=12:
+		scenario=Scenarios.new()
+		scenario.restore(snapshot.get_value("settlement","scenario"))
 	day_seconds=float(snapshot.get_value("settlement","day_seconds"))
 	focus=snapshot.get_value("camera","focus")
 	yaw=float(snapshot.get_value("camera","yaw"))
@@ -780,7 +910,8 @@ func load_game(source:String="") -> void:
 	feedback(("Backup restored" if recovered else "Settlement loaded")+" • Seed %d • Press Space to resume"%current_seed,true)
 
 func read_valid(snapshot: ConfigFile,path: String) -> bool:
-	if snapshot.load(path)!=OK or snapshot.get_value("settlement","version",0) not in [1,2,3,4,5,6,7,8,9,10,11]: return false
+	if snapshot.load(path)!=OK or snapshot.get_value("settlement","version",0) not in [1,2,3,4,5,6,7,8,9,10,11,12]: return false
+	if snapshot.get_value("settlement","version")>=12 and not Scenarios.valid(snapshot.get_value("settlement","scenario",null)):return false
 	if snapshot.get_value("settlement","version")>=11 and not Kingdom.valid(snapshot.get_value("settlement","kingdom",null)):return false
 	if snapshot.get_value("settlement","version")>=10 and not Dungeons.valid(snapshot.get_value("settlement","dungeons",null)):return false
 	if snapshot.get_value("settlement","version")>=8 and not Gameplay.valid(snapshot.get_value("settlement","gameplay",null)): return false
@@ -834,11 +965,13 @@ func clock_text() -> String:
 	return "Day %d  •  %02d:%02d%s"%[day,minutes/60,minutes%60," (paused)" if paused else ""]
 
 func resume() -> void:
+	scenario_menu.hide()
 	saves_overlay.hide()
 	running=true
 	menu.hide()
 	settings_panel.hide()
 	hud.show()
+	refresh_objectives()
 
 func show_menu() -> void:
 	command_move_pending=false
@@ -877,6 +1010,11 @@ func update_camera() -> void:
 	camera.look_at(focus)
 
 func _unhandled_input(event: InputEvent) -> void:
+	if scenario_menu.visible:
+		if event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE:
+			scenario_menu.hide()
+			menu.show()
+		return
 	if saves_overlay.visible:
 		if event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE:
 			saves_overlay.hide()
@@ -1062,8 +1200,15 @@ func _process(delta: float) -> void:
 		if is_instance_valid(gameplay):gameplay.tick(delta*speed)
 		military.tick(delta*speed)
 		if kingdom!=null:kingdom.tick(delta*speed)
+		if scenario!=null:
+			var guide_active:bool=scenario.id=="guided" and scenario.result=="active"
+			scenario.tick(gameplay,residents,military,kingdom)
+			if guide_active and scenario.result=="won" and gameplay.difficulty>0:
+				military.auto_raids=true
+				military.next_raid=military.raid_interval
 		if direct_mode and residents.profiles[residents.controlled].health<=0:end_direct()
 	refresh_strategy_hud(delta)
+	refresh_objectives()
 	military_alert.text=military.message if military.enemies.size()>0 else ("Next raid: %.0f s"%military.next_raid if military.auto_raids else "Automatic raids disabled")
 	if military_panel.visible:
 		refresh_military_stats();refresh_training()
@@ -1368,6 +1513,7 @@ func map_file_selected(path: String) -> void:
 		editor_status.text="Map imported."
 
 func install_custom_map(data: Dictionary) -> void:
+	scenario=null
 	remove_child(world)
 	world.queue_free()
 	world=MapEditor.new()
@@ -2395,6 +2541,8 @@ func open_dungeon_panel()->void:
 	if direct_mode:end_direct()
 	gameplay_panel.hide();military_panel.hide();resident_panel.hide();economy_panel.hide();construction_panel.hide();building=false;template_mode=false
 	dungeon_panel.show()
+	if scenario!=null and scenario.id=="dungeon" and scenario.result=="active":
+		dungeon_choice.select(clampi(gameplay.difficulty-1,0,2))
 	dungeon_party.clear()
 	for i in residents.profiles.size():
 		var p:Dictionary=residents.profiles[i]
@@ -2456,6 +2604,10 @@ func process_dungeon(delta:float)->void:
 	dungeon_status.text="%s • %s • %.0f HP • Loot: %s\n%s%s"%[Dungeons.TIERS[dungeons.active],profile.name,profile.health,str(dungeons.pending),dungeons.status," • PAUSED" if dungeon_paused else ""]
 
 func leave_dungeon(bank:bool)->void:
+	if scenario!=null and scenario.id=="dungeon" and dungeons.active==clampi(gameplay.difficulty-1,0,2):
+		var has_final_cache:bool=not dungeons.gear.is_empty()
+		var survived:bool=dungeons.party.any(func(id):return residents.profiles[id].health>0)
+		scenario.dungeon_return(has_final_cache,bank and survived)
 	var report:String=dungeons.finish(bank)
 	for child in dungeon_hidden:
 		if is_instance_valid(child):child.show()
@@ -2993,4 +3145,80 @@ func reliability_test()->void:
 	for path in manual_save_paths+[autosave_path]:
 		for suffix in ["",".bak",".tmp",".bak.tmp"]:DirAccess.remove_absolute(path+suffix)
 	print("RELIABILITY_PASS")
+	get_tree().quit()
+
+func scenario_test()->void:
+	open_scenario_menu()
+	assert(scenario_menu.visible and not menu.visible)
+	scenario_selection.select(0)
+	scenario_difficulty.select(0)
+	start_selected_scenario()
+	assert(scenario.id=="guided" and objective_panel.visible and not military.auto_raids)
+	paused=true
+	gameplay.add_site("House",Vector2(50,40),true)
+	_process(0.0)
+	scenario.tick(gameplay,residents,military,kingdom)
+	assert(scenario.step==1)
+	var barracks:int=gameplay.add_site("Barracks",Vector2(63,42),true)
+	scenario.tick(gameplay,residents,military,kingdom)
+	assert(scenario.step==2)
+	var path:="user://scenario-test.cfg"
+	assert(save_game(path))
+	load_game(path)
+	assert(scenario.id=="guided" and scenario.step==2)
+	assert(gameplay.queue_training(barracks,"Swordsman",1)=="")
+	var trainee:int=gameplay.sites[barracks].queue[0]
+	var entrance:Vector2=gameplay.work_point(gameplay.sites[barracks])
+	residents.actors[trainee].position=Vector3(entrance.x,world.height(entrance.x,entrance.y),entrance.y)
+	gameplay.jobs[trainee].timer=gameplay.TRAIN_SECONDS
+	gameplay.tick(.05)
+	scenario.tick(gameplay,residents,military,kingdom)
+	assert(scenario.result=="won")
+	assert(save_game(path))
+	load_game(path)
+	assert(scenario.result=="won")
+
+	setup_scenario("siege",3)
+	assert(siege_start_button.visible and military.soldiers().size()==4)
+	siege_start_button.pressed.emit()
+	paused=true
+	assert(scenario.step==1 and military.enemies.size()==5)
+	assert(military.enemies.any(func(enemy):return enemy.kind!="Raider"))
+	while not military.enemies.is_empty():military.siege_hit(0,200,Vector3.ZERO)
+	scenario.tick(gameplay,residents,military,kingdom)
+	assert(scenario.result=="won")
+	setup_scenario("siege",0)
+	begin_scenario_siege()
+	paused=true
+	var keep:int=gameplay.first_site("Keep")
+	assert(gameplay.damage_site(keep,999))
+	scenario.tick(gameplay,residents,military,kingdom)
+	assert(scenario.result=="lost")
+
+	setup_scenario("dungeon",2)
+	open_dungeon_panel()
+	assert(dungeon_choice.selected==1 and dungeon_party.get_selected_items().size()==4)
+	enter_dungeon()
+	assert(dungeons.active==1)
+	var guardian:Node3D=dungeons.foes.back()
+	dungeons.damage_foe(guardian,2000)
+	var chest:Node3D=dungeons.chamber.get_node("Chest%d"%(dungeons.rooms.size()-1))
+	dungeons.members[dungeons.leader].position=chest.position
+	assert(dungeons.interact().contains("Chest looted"))
+	var gold:int=economy.amount("gold")
+	leave_dungeon(true)
+	assert(scenario.result=="won" and economy.amount("gold")>gold)
+
+	setup_scenario("kingdom",1)
+	assert(kingdom.negotiate(2)=="")
+	scenario.tick(gameplay,residents,military,kingdom)
+	assert(scenario.step==1 and kingdom.establish(1)=="")
+	kingdom.tick(46)
+	scenario.tick(gameplay,residents,military,kingdom)
+	assert(scenario.step==2 and kingdom.trade(2,"wood",true)=="")
+	kingdom.tick(31)
+	scenario.tick(gameplay,residents,military,kingdom)
+	assert(scenario.result=="won")
+	for suffix in ["",".bak",".tmp",".bak.tmp"]:DirAccess.remove_absolute(path+suffix)
+	print("SCENARIOS_PASS")
 	get_tree().quit()
