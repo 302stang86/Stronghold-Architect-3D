@@ -1,8 +1,8 @@
 STRONGHOLD ARCHITECT 3D
-Phase 20 Windows field test
+Phase 21 Windows field test
 
-Extract Phase 20.zip and run StrongholdArchitect3D.exe. The main menu
-should say Phase 20. Use an empty save slot for test settlements.
+Extract Phase 21.zip and run StrongholdArchitect3D.exe. The main menu
+should say Phase 21. Use an empty save slot for test settlements.
 
 1. Launch and view
    Open Settings and try Performance, Balanced, and High detail.
@@ -51,3 +51,11 @@ to include the build version, graphics options, and last gameplay FPS.
    In the Kingdom inspector, buy 35 units and watch the mission board.
    In a dungeon, open a chest, abandon with confirmation, and reenter.
    Recover the same cache and use the entrance to bank it once.
+
+8. Phase 21 frontier checks
+   Choose New frontier settlement. Moving the camera should leave
+   unvisited areas dark. Move a resident to reveal the terrain, then
+   move them away. Ground you've visited should stay dimmed.
+   Scout until you find a rival stronghold. The Kingdom map should
+   list it after discovery. Save and load to verify discovery persists.
+   Look for deposits farther from home and a dungeon entrance.

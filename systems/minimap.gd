@@ -14,6 +14,8 @@ var residents: Node3D
 var military: Node3D
 var selected: Array = []
 var gameplay:Node3D
+var frontier_fog:RefCounted
+var kingdom:RefCounted
 
 func set_world(new_world: Node3D, half_size: float) -> void:
 	world = new_world
@@ -46,8 +48,16 @@ func _draw() -> void:
 	if terrain == null or not is_instance_valid(world):
 		return
 	draw_texture_rect(terrain, Rect2(Vector2.ZERO, size), false)
+	if frontier_fog!=null:
+		draw_texture_rect(frontier_fog.map_texture,Rect2(Vector2.ZERO,size),false)
+		if kingdom!=null:
+			for i in range(1,kingdom.regions.size()):
+				if not kingdom.known(i):continue
+				var region:Dictionary=kingdom.regions[i]
+				var p:=to_map(region.world_position)
+				draw_circle(p,3.2,Color("#ed9a84") if region.owner=="Rival" else Color("#c4dda3"))
 	for site in sites:
-		if site.get("destroyed", false):
+		if site.get("destroyed", false) or (frontier_fog!=null and frontier_fog.state_at(site.pos)==0):
 			continue
 		var p := to_map(site.pos)
 		var deposit: bool = Gameplay.RESOURCES.has(site.kind)
@@ -64,6 +74,7 @@ func _draw() -> void:
 	if is_instance_valid(military):
 		for actor in military.actors:
 			var p: Vector3 = actor.position
+			if frontier_fog!=null and frontier_fog.state_at(Vector2(p.x,p.z))!=2:continue
 			draw_circle(to_map(Vector2(p.x, p.z)), 2.8, Color("#ff795d"))
 	if is_instance_valid(gameplay) and is_instance_valid(military):
 		for id in selected.slice(0,8):

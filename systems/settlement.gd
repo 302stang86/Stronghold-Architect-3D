@@ -6,8 +6,14 @@ var rng := RandomNumberGenerator.new()
 var materials := {}
 var ground_noise := FastNoiseLite.new()
 var siege_groups:Dictionary={}
+var frontier:=false
+var frontier_shape:=0
+var frontier_seed:=0
 
-func build(seed_value: int) -> void:
+func build(seed_value: int,exploration:bool=false) -> void:
+	frontier=exploration
+	frontier_seed=seed_value
+	frontier_shape=posmod(seed_value,3)
 	rng.seed = seed_value
 	ground_noise.seed = seed_value
 	ground_noise.frequency = 0.018
@@ -58,6 +64,11 @@ func build(seed_value: int) -> void:
 
 func height(x: float,z: float) -> float:
 	var blend := smoothstep(45,85,maxf(absf(x),absf(z)))
+	if frontier:
+		var regional:=ground_noise.get_noise_2d(x,z)
+		if frontier_shape==0:return regional*10.0*blend
+		if frontier_shape==1:return regional*16.0*blend
+		return (regional*12.0+ground_noise.get_noise_2d(z*.72+300.0,x*.72)*5.0)*blend
 	return ground_noise.get_noise_2d(x,z)*9.0*blend
 
 func mat(key: String) -> Material:

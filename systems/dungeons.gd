@@ -8,6 +8,7 @@ var residents:Node3D
 var economy:RefCounted
 var campaign_seed:=42
 var entrances:Array=[]
+var entrance_markers:Array[Node3D]=[]
 var records:Array=[]
 var active:=-1
 var party:Array=[]
@@ -30,8 +31,11 @@ var rng:=RandomNumberGenerator.new()
 func setup(w:Node3D,r:Node3D,e:RefCounted,seed_value:int)->void:
 	ground=w;residents=r;economy=e;campaign_seed=seed_value
 	rng.seed=seed_value+9187
+	var direction:=rng.randf_range(0.0,TAU) if w.frontier else 0.0
 	for i in 3:
 		var p:=Vector2(-55+i*55,76)
+		if w.frontier:
+			p=Vector2.from_angle(direction+float(i)*TAU/3.0)*[56.0,84.0,111.0][i]
 		for n in 100:
 			var dry_land:bool=not (w.has_method("has_natural_water") and w.has_natural_water() and w.height(p.x,p.y)<.2)
 			var separated:=true
@@ -41,6 +45,7 @@ func setup(w:Node3D,r:Node3D,e:RefCounted,seed_value:int)->void:
 			p=Vector2(rng.randf_range(-90,90),rng.randf_range(-90,90))
 		entrances.append(p)
 		var marker:=Node3D.new();ground.add_child(marker);marker.position=Vector3(p.x,w.height(p.x,p.y),p.y)
+		entrance_markers.append(marker)
 		var stone:Material=residents.material("#696868")
 		for side in [-1,1]:residents.box(marker,Vector3(side*1.8,1.5,0),Vector3(1.2,3,2),stone)
 		residents.box(marker,Vector3(0,3.2,0),Vector3(4.8,.8,2),stone)

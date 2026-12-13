@@ -27,6 +27,7 @@ var move_queue:Dictionary={}
 var travel_delay:Dictionary={}
 var travel_goal:Dictionary={}
 var auto_builders:=true
+var deposit_discovered:Callable
 var staffing_timer:=0.0
 var rng:=RandomNumberGenerator.new()
 var clock:=0.0
@@ -49,6 +50,54 @@ func setup(w:Node3D,r:Node3D,e:RefCounted,m:Node3D,seed_value:int,fresh:bool)->v
 	add_site("Granary",safe_point(Vector2(8,16)),true)
 	add_site("Treasury",safe_point(Vector2(0,7)),true)
 	add_site("Farmland",safe_point(Vector2(0,32)),true)
+	if ground.frontier:
+		generate_frontier_deposits()
+	else:
+		generate_classic_deposits()
+	register_native_sites()
+	if fresh:
+		assign_count(3,2,"Farmer")
+		var wood:=first_site("wood")
+		var stone:=first_site("stone")
+		assign_count(wood,1,"Gatherer");assign_count(stone,1,"Gatherer")
+
+func generate_frontier_deposits()->void:
+	# Forty deposits: 20% nearby, 35% mid-range, and 45% deep frontier.
+	var nearby:=["wood","stone","ore","food","wood","stone","food","clay"]
+	var common:=["wood","wood","stone","stone","ore","ore","food","food","clay","copper_ore","silver_ore","gold_ore"]
+	var outer:=["wood","stone","ore","food","clay","copper_ore","copper_ore","silver_ore","silver_ore","gold_ore","gold_ore"]
+	for order in nearby.size():
+		var point:=frontier_deposit_position(35.0,42.0 if order<2 else 49.0)
+		if point.is_finite():add_site(nearby[order],point,true)
+	for order in 14:
+		var kind:String=common[order] if order<common.size() else common[rng.randi_range(0,common.size()-1)]
+		var point:=frontier_deposit_position(50.0,84.0)
+		if point.is_finite():add_site(kind,point,true)
+	for order in 18:
+		var kind:String=outer[order] if order<outer.size() else outer[rng.randi_range(0,outer.size()-1)]
+		var point:=frontier_deposit_position(85.0,165.0)
+		if point.is_finite():add_site(kind,point,true)
+
+func frontier_deposit_position(near:float,far:float)->Vector2:
+	for attempt in 240:
+		var angle:=rng.randf_range(0,TAU)
+		var radius:=sqrt(rng.randf_range(near*near,far*far))
+		var point:=Vector2.from_angle(angle)*radius
+		if frontier_deposit_clear(point):return point
+	# Keep the band allocation if random candidates land on crowded ground.
+	for x in range(-116,117,4):
+		for z in range(-116,117,4):
+			var point:=Vector2(x,z)
+			if point.length()>=near and point.length()<=far and frontier_deposit_clear(point):return point
+	return Vector2.INF
+
+func frontier_deposit_clear(point:Vector2)->bool:
+	if absf(point.x)>116 or absf(point.y)>116 or not military.dry(point):return false
+	for site in sites:
+		if site.pos.distance_squared_to(point)<81.0:return false
+	return true
+
+func generate_classic_deposits()->void:
 	for k in RESOURCES:
 		var copies:int=3 if k in ["wood","stone","ore"] else 1
 		var biome:String=str(ground.get("biome")) if ground.get("biome")!=null else "Plains"
@@ -73,13 +122,6 @@ func setup(w:Node3D,r:Node3D,e:RefCounted,m:Node3D,seed_value:int,fresh:bool)->v
 						if not used:pos=q;found=true;break
 				if not found:continue
 			add_site(k,pos,true)
-	register_native_sites()
-	if fresh:
-		assign_count(3,2,"Farmer")
-		var wood:=first_site("wood")
-		var stone:=first_site("stone")
-		assign_count(wood,1,"Gatherer");assign_count(stone,1,"Gatherer")
-
 func set_difficulty(i:int)->void:
 	difficulty=clampi(i,0,3);military.auto_raids=difficulty!=0
 	military.raid_interval=[600.0,600.0,360.0,180.0][difficulty]
@@ -226,7 +268,7 @@ func assigned_site(idx:int)->int:
 	for n in sites.size():
 		var kind:String=sites[n].kind
 		var matches:bool=kind=="wood" if site.kind=="Lumber camp" else kind in ["stone","ore","gold_ore","silver_ore","copper_ore","clay"]
-		if matches and site.pos.distance_to(sites[n].pos)<distance:
+		if matches and (not deposit_discovered.is_valid() or deposit_discovered.call(sites[n].pos)) and site.pos.distance_to(sites[n].pos)<distance:
 			best=n
 			distance=site.pos.distance_to(sites[n].pos)
 	return best

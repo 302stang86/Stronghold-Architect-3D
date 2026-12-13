@@ -3,6 +3,8 @@ extends RefCounted
 const GOODS=["wood","stone","food","iron"]
 const PRICE={"wood":12,"stone":15,"food":10,"iron":25}
 var regions:Array=[]
+var requires_discovery:=false
+var discovered:Dictionary={0:true}
 var missions:Array=[]
 var completed_trades:=0
 var residents:Node3D
@@ -23,8 +25,11 @@ func setup(seed_number:int,r:Node3D,e:RefCounted,g:Node3D,m:Node3D)->void:
 		regions.append({"name":names[i],"pos":pos,"owner":"Home" if i==0 else ("Neutral" if i%3==1 else "Rival"),"relation":"Neutral","defense":0 if i==0 else rng.randi_range(18,42),"good":GOODS[i%4],"timer":90.0})
 func adjacent(a:int,b:int)->bool:
 	return a!=b and (a==0 or b==0 or abs(a-b)==1 or abs(a-b)==regions.size()-2)
+func known(i:int)->bool:
+	return not requires_discovery or discovered.has(i)
+
 func available(i:int)->bool:
-	return i>0 and i<regions.size()
+	return i>0 and i<regions.size() and known(i)
 func busy(i:int)->bool:
 	for m in missions:
 		if m.target==i and m.kind!="Supply":return true
@@ -118,6 +123,8 @@ static func valid(d:Variant)->bool:
 	if d.regions.size()<7 or d.regions.size()>13 or d.missions.size()>40:return false
 	for r in d.regions:
 		if not r is Dictionary or not r.get("name") is String or not r.get("pos") is Vector2 or not r.pos.is_finite() or r.get("owner") not in ["Home","Neutral","Rival"] or r.get("relation") not in ["Neutral","Allied"] or r.get("good") not in GOODS:return false
+		var world_point:Variant=r.get("world_position",Vector2.ZERO)
+		if not world_point is Vector2 or not world_point.is_finite() or absf(world_point.x)>128 or absf(world_point.y)>128:return false
 		if r.get("claimed_by","") not in ["","outpost","conquest"]:return false
 		for k in ["defense","timer"]:
 			if not (r.get(k) is int or r.get(k) is float) or not is_finite(float(r[k])):return false

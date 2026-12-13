@@ -228,7 +228,13 @@ var current_seed := 42
 var clock_label: Label
 var config := ConfigFile.new()
 var fullscreen := false
-const FIELD_BUILD="Phase 20 • v2.00"
+const FIELD_BUILD="Phase 21 • v2.10"
+const FrontierFog=preload("res://systems/frontier_fog.gd")
+const FrontierHolds=preload("res://systems/frontier_holds.gd")
+var frontier_fog:RefCounted
+var frontier_holds:Node3D
+var scout_refresh:=0.0
+var reported_discovery_count:=0
 var inspector_refresh_due:=0.0
 var dungeon_pause_before_retreat:=false
 var high_quality := true
@@ -307,6 +313,8 @@ func _ready() -> void:
 		call_deferred("economy_test")
 	elif "--military-test" in OS.get_cmdline_user_args():
 		call_deferred("military_test")
+	elif "--frontier-test" in OS.get_cmdline_user_args():
+		call_deferred("frontier_test")
 	elif "--continuity-test" in OS.get_cmdline_user_args():
 		call_deferred("continuity_test")
 	elif "--field-build-test" in OS.get_cmdline_user_args():
@@ -380,7 +388,7 @@ func make_menu() -> void:
 	v.add_child(seed_input)
 	label(v,"Difficulty",14)
 	difficulty_picker=choice(v,Gameplay.DIFFICULTIES);difficulty_picker.select(1)
-	button(v,"New settlement",start_from_seed)
+	button(v,"New frontier settlement",start_from_seed)
 	button(v,"Scenarios",open_scenario_menu)
 	button(v,"Resume current settlement",resume)
 	button(v,"Saved settlements",open_saves_panel)
@@ -453,6 +461,8 @@ func refresh_save_slot()->void:
 		if save.has_section_key("settlement","scenario"):
 			var mode:Dictionary=save.get_value("settlement","scenario")
 			save_slot_info.text+="\n"+Scenarios.CATALOG[mode.id].title
+		elif save.has_section_key("settlement","frontier_explored"):
+			save_slot_info.text+="\nFrontier settlement"
 		if backup:save_slot_info.text+="\nBackup available. Loading recovers this save."
 	else:
 		save_slot_info.text="Save is damaged." if FileAccess.file_exists(path) or FileAccess.file_exists(path+".bak") else "Empty slot."
@@ -667,6 +677,8 @@ func refresh_strategy_hud(delta:float)->void:
 	minimap.sites=gameplay.sites if is_instance_valid(gameplay) else []
 	minimap.selected=ids
 	minimap.gameplay=gameplay
+	minimap.frontier_fog=frontier_fog
+	minimap.kingdom=kingdom
 	minimap.camera_center=Vector2(focus.x,focus.z) if not direct_mode else Vector2(residents.actors[residents.controlled].position.x,residents.actors[residents.controlled].position.z)
 	minimap.camera_area=Vector2(distance,distance*0.68) if not direct_mode else Vector2.ONE*direct_zoom
 	minimap.queue_redraw()
@@ -905,7 +917,10 @@ func open_settings() -> void:
 	menu.hide()
 	settings_panel.show()
 
-func new_world(value: int) -> void:
+func new_world(value: int,frontier:bool=false) -> void:
+	frontier_fog=null
+	frontier_holds=null
+	RenderingServer.global_shader_parameter_set("frontier_fog_enabled",false)
 	sprint_stamina=100.0
 	sprint_recovering=false
 	scenario=null
@@ -917,7 +932,7 @@ func new_world(value: int) -> void:
 		world.queue_free()
 	world=Settlement.new()
 	add_child(world)
-	world.build(value)
+	world.build(value,frontier)
 	reset_construction()
 	reset_residents(value)
 	reset_economy()
@@ -925,6 +940,8 @@ func new_world(value: int) -> void:
 	reset_gameplay(value,true)
 	reset_dungeons(value)
 	reset_kingdom(value)
+	if frontier:
+		setup_frontier()
 	current_seed=value
 	focus=Vector3.ZERO
 	yaw=0.65
@@ -934,13 +951,66 @@ func new_world(value: int) -> void:
 	paused=false
 	update_camera()
 
+func setup_frontier()->void:
+	frontier_fog=FrontierFog.new()
+	frontier_holds=FrontierHolds.new()
+	world.add_child(frontier_holds)
+	frontier_holds.create(world,kingdom.regions,world.frontier_seed,gameplay.sites,dungeons.entrances)
+	kingdom.requires_discovery=true
+	gameplay.deposit_discovered=frontier_known
+	kingdom_target=0
+	reported_discovery_count=1
+	RenderingServer.global_shader_parameter_set("frontier_fog_texture",frontier_fog.texture)
+	RenderingServer.global_shader_parameter_set("frontier_fog_enabled",true)
+	update_frontier(0.0,true)
+
+func frontier_known(point:Vector2)->bool:
+	return frontier_fog==null or frontier_fog.state_at(point)>FrontierFog.HIDDEN
+
+func update_frontier(delta:float,force:bool=false)->void:
+	if frontier_fog==null:return
+	scout_refresh-=delta
+	if scout_refresh>0.0 and not force:return
+	scout_refresh=.2
+	frontier_fog.begin_update()
+	frontier_fog.reveal(Vector2.ZERO,45.0)
+	for id in residents.actors.size():
+		if residents.away.has(id) or residents.profiles[id].health<=0:continue
+		var point:Vector3=residents.actors[id].position
+		var soldier:bool=residents.profiles[id].role in Military.ROLES
+		frontier_fog.reveal(Vector2(point.x,point.z),21.0 if soldier or id==residents.controlled else 12.0)
+	for index in gameplay.sites.size():
+		var site:Dictionary=gameplay.sites[index]
+		if site.complete and not site.destroyed and not Gameplay.RESOURCES.has(site.kind):
+			frontier_fog.reveal(site.pos,30.0 if site.kind=="Watchtower" else 10.0)
+	for i in range(1,kingdom.regions.size()):
+		if frontier_known(kingdom.regions[i].world_position):
+			kingdom.discovered[i]=true
+	if kingdom.discovered.size()>reported_discovery_count and not force:
+		feedback("New territory discovered. Open Kingdom to inspect it.",true)
+	reported_discovery_count=kingdom.discovered.size()
+	for index in gameplay.sites.size():
+		if Gameplay.RESOURCES.has(gameplay.sites[index].kind):
+			gameplay.visuals[index].visible=frontier_known(gameplay.sites[index].pos)
+	for index in dungeons.entrances.size():
+		var gate:Vector2=dungeons.entrances[index]
+		dungeons.entrance_markers[index].visible=frontier_known(gate)
+		if frontier_fog.state_at(gate)==FrontierFog.VISIBLE:
+			dungeons.discover(index)
+	for actor in military.actors:
+		var spot:=Vector2(actor.position.x,actor.position.z)
+		actor.visible=frontier_fog.state_at(spot)==FrontierFog.VISIBLE
+	frontier_holds.update_visibility(frontier_fog,kingdom.regions)
+	frontier_fog.publish()
+
 func start_from_seed() -> void:
 	if not seed_input.text.is_valid_int():
 		status.text="Enter a valid integer seed."
 		return
-	new_world(seed_input.text.to_int())
+	new_world(seed_input.text.to_int(),true)
 	if is_instance_valid(gameplay):gameplay.set_difficulty(difficulty_picker.selected)
 	resume()
+	feedback("Move a resident to scout the frontier. Watchtowers reveal nearby ground.",true)
 
 func feedback(message: String, success: bool) -> void:
 	status.text=message
@@ -955,11 +1025,12 @@ func save_game(destination:String="",automatic:bool=false) -> bool:
 		dungeon_status.text="Return to the settlement before saving."
 		return false
 	var snapshot:=ConfigFile.new()
-	snapshot.set_value("settlement","version",12 if scenario!=null else 11 if kingdom!=null else 10 if is_instance_valid(dungeons) else 9 if is_instance_valid(gameplay) else 7)
+	snapshot.set_value("settlement","version",13 if frontier_fog!=null else 12 if scenario!=null else 11 if kingdom!=null else 10 if is_instance_valid(dungeons) else 9 if is_instance_valid(gameplay) else 7)
 	if is_instance_valid(gameplay):snapshot.set_value("settlement","gameplay",gameplay.snapshot())
 	if is_instance_valid(dungeons):snapshot.set_value("settlement","dungeons",dungeons.snapshot())
 	if kingdom!=null:snapshot.set_value("settlement","kingdom",kingdom.snapshot())
 	if scenario!=null:snapshot.set_value("settlement","scenario",scenario.snapshot())
+	if frontier_fog!=null:snapshot.set_value("settlement","frontier_explored",frontier_fog.explored)
 	snapshot.set_value("settlement","military",military.snapshot())
 	snapshot.set_value("settlement","economy",economy.snapshot())
 	snapshot.set_value("settlement","residents",residents.snapshot())
@@ -1005,7 +1076,7 @@ func load_game(source:String="") -> void:
 			if saves_overlay.visible:refresh_save_slot()
 			return
 		recovered=true
-	new_world(snapshot.get_value("settlement","seed"))
+	new_world(snapshot.get_value("settlement","seed"),snapshot.get_value("settlement","version")==13)
 	if snapshot.has_section_key("settlement","map"):
 		install_custom_map(snapshot.get_value("settlement","map"))
 	if snapshot.get_value("settlement","version")>=4:
@@ -1023,7 +1094,10 @@ func load_game(source:String="") -> void:
 			gameplay.difficulty=1 if military.auto_raids else 0
 	if is_instance_valid(dungeons) and snapshot.get_value("settlement","version")>=10:dungeons.restore(snapshot.get_value("settlement","dungeons"))
 	if kingdom!=null and snapshot.get_value("settlement","version")>=11:kingdom.restore(snapshot.get_value("settlement","kingdom"))
-	if snapshot.get_value("settlement","version")>=12:
+	if snapshot.get_value("settlement","version")==13:
+		frontier_fog.explored=snapshot.get_value("settlement","frontier_explored").duplicate()
+		update_frontier(0.0,true)
+	if snapshot.get_value("settlement","version")==12:
 		scenario=Scenarios.new()
 		scenario.restore(snapshot.get_value("settlement","scenario"))
 		save_scenario_result()
@@ -1041,9 +1115,13 @@ func load_game(source:String="") -> void:
 	feedback(("Backup restored" if recovered else "Settlement loaded")+" • Seed %d • Press Space to resume"%current_seed,true)
 
 func read_valid(snapshot: ConfigFile,path: String) -> bool:
-	if snapshot.load(path)!=OK or snapshot.get_value("settlement","version",0) not in [1,2,3,4,5,6,7,8,9,10,11,12]: return false
-	if snapshot.get_value("settlement","version")>=12 and not Scenarios.valid(snapshot.get_value("settlement","scenario",null)):return false
+	if snapshot.load(path)!=OK or snapshot.get_value("settlement","version",0) not in [1,2,3,4,5,6,7,8,9,10,11,12,13]: return false
+	if snapshot.get_value("settlement","version")==13 and (snapshot.has_section_key("settlement","map") or not FrontierFog.valid(snapshot.get_value("settlement","frontier_explored",null))):return false
+	if snapshot.get_value("settlement","version")==12 and not Scenarios.valid(snapshot.get_value("settlement","scenario",null)):return false
 	if snapshot.get_value("settlement","version")>=11 and not Kingdom.valid(snapshot.get_value("settlement","kingdom",null)):return false
+	if snapshot.get_value("settlement","version")==13:
+		for region in snapshot.get_value("settlement","kingdom").regions.slice(1):
+			if not region.has("world_position") or region.world_position.length()<73.0:return false
 	if snapshot.get_value("settlement","version")>=10 and not Dungeons.valid(snapshot.get_value("settlement","dungeons",null)):return false
 	if snapshot.get_value("settlement","version")>=8 and not Gameplay.valid(snapshot.get_value("settlement","gameplay",null)): return false
 	if snapshot.get_value("settlement","version")>=7 and not Military.valid(snapshot.get_value("settlement","military",null)): return false
@@ -1096,6 +1174,7 @@ func clock_text() -> String:
 	return "Day %d  •  %02d:%02d%s"%[day,minutes/60,minutes%60," (paused)" if paused else ""]
 
 func resume() -> void:
+	RenderingServer.global_shader_parameter_set("frontier_fog_enabled",frontier_fog!=null)
 	scenario_menu.hide()
 	saves_overlay.hide()
 	running=true
@@ -1362,6 +1441,7 @@ func _process(delta: float) -> void:
 				military.auto_raids=true
 				military.next_raid=military.raid_interval
 		if direct_mode and residents.profiles[residents.controlled].health<=0:end_direct()
+	update_frontier(delta)
 	refresh_strategy_hud(delta)
 	refresh_objectives()
 	military_alert.text=military.message if military.enemies.size()>0 else ("Next raid: %.0f s"%military.next_raid if military.auto_raids else "Automatic raids disabled")
@@ -1517,6 +1597,7 @@ func make_editor() -> void:
 	editor_panel.hide()
 
 func open_editor() -> void:
+	RenderingServer.global_shader_parameter_set("frontier_fog_enabled",false)
 	parked_camera={"focus":focus,"yaw":yaw,"distance":distance}
 	running=false
 	menu.hide()
@@ -1671,6 +1752,9 @@ func map_file_selected(path: String) -> void:
 		editor_status.text="Map imported."
 
 func install_custom_map(data: Dictionary) -> void:
+	frontier_fog=null
+	frontier_holds=null
+	RenderingServer.global_shader_parameter_set("frontier_fog_enabled",false)
 	scenario=null
 	remove_child(world)
 	world.queue_free()
@@ -2432,7 +2516,7 @@ func refresh_placement_marker()->void:
 		placement_marker.hide()
 		return
 	var kind:=template_picker.get_item_text(template_picker.selected)
-	var valid:bool=gameplay.placement_error(kind,point).is_empty()
+	var valid:bool=frontier_known(point) and gameplay.placement_error(kind,point).is_empty()
 	placement_material.albedo_color=Color(0.45,0.84,0.43,.48) if valid else Color(0.86,0.27,0.24,.52)
 	placement_marker.position=Vector3(point.x,world.height(point.x,point.y)+.4,point.y)
 	placement_marker.rotation.y=float(template_rotation.selected)*PI/2
@@ -2547,9 +2631,10 @@ func world_click(e:InputEventMouseButton)->void:
 	if not p.is_finite():return
 	if not template_mode and e.button_index==MOUSE_BUTTON_LEFT and is_instance_valid(dungeons):
 		for i in dungeons.entrances.size():
-			if p.distance_to(dungeons.entrances[i])<6:
+			if p.distance_to(dungeons.entrances[i])<6 and frontier_known(dungeons.entrances[i]):
 				dungeons.discover(i);open_dungeon_panel();dungeon_choice.select(i);refresh_dungeon_panel();return
 	if template_mode and e.button_index==MOUSE_BUTTON_LEFT:
+		if not frontier_known(p):gameplay_notice.text="Scout this area before building.";return
 		var err:String=gameplay.place(template_picker.get_item_text(template_picker.selected),p,template_rotation.selected)
 		if err.is_empty():
 			if not e.shift_pressed:open_site(gameplay.sites.size()-1)
@@ -2558,6 +2643,7 @@ func world_click(e:InputEventMouseButton)->void:
 		return
 	var nearest:=-1;var dist:=6.0
 	for i in gameplay.sites.size():
+		if not frontier_known(gameplay.sites[i].pos):continue
 		var d:float=gameplay.target_distance(gameplay.sites[i],p)
 		if d<dist:nearest=i;dist=d
 	# Select a nearby resident using projected screen positions.
@@ -2752,6 +2838,7 @@ func make_dungeons()->void:
 	button(v,"Locate entrance",func():
 		if not is_instance_valid(dungeons):return
 		var p:Vector2=dungeons.entrances[dungeon_choice.selected]
+		if not frontier_known(p):dungeon_info.text="Scout the frontier to locate this dungeon.";return
 		focus=Vector3(p.x,world.height(p.x,p.y),p.y);distance=55;update_camera())
 	button(v,"Enter discovered dungeon",enter_dungeon)
 	button(v,"Close",func():dungeon_panel.hide())
@@ -2811,6 +2898,7 @@ func enter_dungeon()->void:
 	var err:String=dungeons.begin(dungeon_choice.selected,ids)
 	if not err.is_empty():dungeon_info.text=err;return
 	dungeon_parked={"focus":focus,"yaw":yaw,"distance":distance,"paused":paused,"top":strategy_top}
+	RenderingServer.global_shader_parameter_set("frontier_fog_enabled",false)
 	dungeon_yaw=0;dungeon_paused=false
 	sprint_stamina=100.0
 	sprint_recovering=false
@@ -2871,6 +2959,8 @@ func leave_dungeon(bank:bool)->void:
 		if not str(s.native).is_empty():gameplay.set_native_state(s)
 	focus=dungeon_parked.get("focus",Vector3.ZERO);yaw=dungeon_parked.get("yaw",.65);distance=dungeon_parked.get("distance",72.0);paused=dungeon_parked.get("paused",false);strategy_top=dungeon_parked.get("top",false)
 	dungeon_hud.hide();hud.show();update_camera();refresh_resident_picker();feedback(report,true)
+	RenderingServer.global_shader_parameter_set("frontier_fog_enabled",frontier_fog!=null)
+	update_frontier(0.0,true)
 
 func dungeon_test()->void:
 	new_world(42);resume();paused=true
@@ -2991,7 +3081,7 @@ func draw_kingdom()->void:
 	kingdom_map.draw_rect(Rect2(Vector2.ZERO,size_v),Color("#27392e"))
 	for a in kingdom.regions.size():
 		for b in range(a+1,kingdom.regions.size()):
-			if kingdom.adjacent(a,b):kingdom_map.draw_line(kingdom.regions[a].pos*size_v,kingdom.regions[b].pos*size_v,Color("#8d9273"),2)
+			if kingdom.known(a) and kingdom.known(b) and kingdom.adjacent(a,b):kingdom_map.draw_line(kingdom.regions[a].pos*size_v,kingdom.regions[b].pos*size_v,Color("#8d9273"),2)
 	for m in kingdom.missions:
 		var t:=clampf(float(m.time)/(45.0 if m.kind=="Outpost" else 35.0 if m.kind in ["Attack","Return"] else 30.0),0,1)
 		var a:Vector2=kingdom.regions[0].pos*size_v
@@ -3004,6 +3094,7 @@ func open_kingdom()->void:
 	dungeon_panel.hide();gameplay_panel.hide();military_panel.hide();resident_panel.hide();economy_panel.hide();construction_panel.hide()
 	building=false;template_mode=false;dragging_units=false;selection_box.hide();rally_pending=false
 	kingdom_panel.show()
+	if not kingdom.known(kingdom_target):kingdom_target=0
 	for b in kingdom_buttons:kingdom_map.remove_child(b);b.queue_free()
 	kingdom_buttons.clear()
 	for i in kingdom.regions.size():
@@ -3027,11 +3118,13 @@ func refresh_kingdom()->void:
 	if existing!=military.soldiers():refresh_kingdom_army()
 	for i in kingdom.regions.size():
 		var r:Dictionary=kingdom.regions[i];var b:Button=kingdom_buttons[i]
+		b.visible=kingdom.known(i)
 		b.text=r.name
 		b.position=r.pos*kingdom_map.size-b.size/2
 		b.modulate=Color("#a6e6a3") if r.owner=="Home" else Color("#e7bc86") if r.owner=="Neutral" else Color("#efa0a0")
 		if r.relation=="Allied":b.modulate=Color("#a4d9ed")
 		b.disabled=i==kingdom_target
+	if not kingdom.known(kingdom_target):kingdom_target=0
 	var r:Dictionary=kingdom.regions[kingdom_target]
 	var report:String="%s • %s • %s\nDefense %d • Regional supply: %s\nOwned: %d/%d • Active missions: %d\n"%[r.name,r.owner,r.relation,r.defense,r.good,kingdom.regions.filter(func(x):return x.owner=="Home").size(),kingdom.regions.size(),kingdom.missions.size()]
 	for m in kingdom.missions:
@@ -3040,6 +3133,8 @@ func refresh_kingdom()->void:
 	var quantity:=int(kingdom_quantity.value)
 	kingdom_buy.text="Buy • %dg"%kingdom.trade_price(good,quantity,true)
 	kingdom_sell.text="Sell • %dg"%kingdom.trade_price(good,quantity,false)
+	if frontier_fog!=null and kingdom.discovered.size()==1:
+		report+="Move a resident into the dark frontier to discover kingdoms.\n"
 	kingdom_info.text=report+"Outpost: 40 wood, 30 stone, 20 gold\n"+kingdom.notice
 	var mission_rows:Array=[]
 	for mission in kingdom.missions:
@@ -3561,7 +3656,7 @@ func field_build_test()->void:
 	assert(graphics_picker.selected==2 and shadows_check.button_pressed)
 	setup_scenario("siege",1)
 	var report:=diagnostic_text()
-	assert(report.contains("Phase 20") and report.contains("Hold the Keep") and report.contains("Seed: 42"))
+	assert(report.contains("Phase 21") and report.contains("Hold the Keep") and report.contains("Seed: 42"))
 	assert(report.contains("Shadows: On | Surface detail: On"))
 	start_direct()
 	for i in 4:await get_tree().process_frame
@@ -3648,4 +3743,57 @@ func continuity_test()->void:
 	assert(1 in dungeons.records[0].opened and dungeons.records[0].recovered_gold==12)
 	for suffix in ["",".bak",".tmp",".bak.tmp"]:DirAccess.remove_absolute(path+suffix)
 	print("CONTINUITY_PASS")
+	get_tree().quit()
+
+func frontier_test()->void:
+	var initial_signature:Array=[]
+	for seed in [42,73,90]:
+		new_world(seed,true)
+		resume()
+		paused=true
+		var counts:=[0,0,0]
+		var places:Array=[]
+		for site in gameplay.sites:
+			if not Gameplay.RESOURCES.has(site.kind):continue
+			places.append(site.pos)
+			var distance:float=site.pos.length()
+			var band:=0 if distance<50 else 1 if distance<85 else 2
+			counts[band]+=1
+		assert(counts==[8,14,18])
+		if seed==42:initial_signature=places
+		else:assert(places!=initial_signature)
+		assert(kingdom.discovered.size()==1)
+		for region in kingdom.regions.slice(1):
+			assert(region.has("world_position"))
+			for site in gameplay.sites:assert(region.world_position.distance_to(site.pos)>8.8)
+	new_world(42,true)
+	resume()
+	paused=true
+	assert(kingdom.requires_discovery and not kingdom.known(2))
+	assert(not frontier_holds.markers[2].visible and kingdom.trade(2,"wood",true)!="")
+	for i in 4:await get_tree().process_frame
+	var location:Vector2=kingdom.regions[2].world_position
+	var actor:Node3D=residents.actors[1]
+	var original:Vector3=actor.position
+	actor.position=Vector3(location.x,world.height(location.x,location.y),location.y)
+	update_frontier(0.0,true)
+	assert(kingdom.known(2) and frontier_fog.state_at(location)==FrontierFog.VISIBLE)
+	assert(frontier_holds.markers[2].visible and frontier_holds.sentries[2].visible)
+	assert(kingdom.regions[2].relation=="Neutral")
+	focus=Vector3(location.x,world.height(location.x,location.y),location.y)
+	update_camera()
+	for i in 3:await get_tree().process_frame
+	actor.position=original
+	update_frontier(0.0,true)
+	assert(kingdom.known(2) and frontier_fog.state_at(location)==FrontierFog.EXPLORED)
+	assert(not frontier_holds.sentries[2].visible)
+	open_kingdom()
+	assert(kingdom_buttons[2].visible and not kingdom_buttons[3].visible)
+	var path:="user://frontier-test.cfg"
+	assert(save_game(path))
+	load_game(path)
+	assert(frontier_fog!=null and kingdom.known(2) and not kingdom.known(3))
+	assert(frontier_fog.state_at(location)==FrontierFog.EXPLORED)
+	for suffix in ["",".bak",".tmp",".bak.tmp"]:DirAccess.remove_absolute(path+suffix)
+	print("FRONTIER_PASS")
 	get_tree().quit()

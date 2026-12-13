@@ -1,10 +1,10 @@
 STRONGHOLD ARCHITECT 3D
-Phase 20 field test • Windows x64
+Phase 21 field test • Windows x64
 
 Extract the entire ZIP, then run StrongholdArchitect3D.exe.
 
 Choose Scenarios for First Settlement, Hold the Keep, The Lost Cache,
-or Beyond the Walls. Choose New settlement for the seeded sandbox.
+or Beyond the Walls. Choose New frontier settlement to start a seeded sandbox with fog of war.
 
 STRATEGY
 WASD moves the camera. Q/E rotate. Mouse wheel zooms.

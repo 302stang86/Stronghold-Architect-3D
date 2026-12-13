@@ -116,3 +116,6 @@ Phase 15 adds Performance, Balanced, and High detail presets plus a copyable fie
 
 ## Phases 16–20
 Phase 16 adds two-point soldier patrols and selected-unit movement routes on the minimap. Phase 17 adds the resource capacity and inbound ledger, linked camp inspections, and site work pause/resume. Phase 18 adds variable caravan trade quantities and a kingdom-wide mission board. Phase 19 adds an expedition ledger and makes unbanked dungeon chests recoverable after abandonment. Phase 20 refreshes the Windows release and field-test checklist, and reduces repeated inspector and military work per frame.
+
+## Phase 21 — Frontier scouting
+New frontier settlements generate terrain, forty deposits, three dungeon entrances and regional strongholds from the world seed. Deposit allocation is 20% nearby, 35% mid-range and 45% distant. Nearby wood and stone support the initial settlement. Residents and watchtowers reveal terrain. Explored ground stays dim when no friendly unit is nearby, and rivals must be discovered before kingdom actions can target them. The fog state saves with the settlement. Existing saves, scenarios, and custom map previews use their original rules.

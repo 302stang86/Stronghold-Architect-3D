@@ -1,4 +1,6 @@
 shader_type spatial;
+global uniform bool frontier_fog_enabled;
+global uniform sampler2D frontier_fog_texture : filter_linear, repeat_disable;
 
 uniform vec4 tint : source_color = vec4(1.0);
 uniform int surface_kind = 0;
@@ -75,4 +77,11 @@ void fragment() {
 	}
 	ALBEDO = color * value;
 	ROUGHNESS = 0.89;
+	if (frontier_fog_enabled) {
+		float visibility = texture(frontier_fog_texture, (world_point.xz + vec2(128.0)) / 256.0).r;
+		float light = smoothstep(0.02, 0.98, visibility);
+		ALBEDO *= light;
+		SPECULAR *= light;
+		EMISSION += vec3(0.026, 0.039, 0.054) * (1.0 - light);
+	}
 }
