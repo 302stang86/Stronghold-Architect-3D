@@ -47,8 +47,8 @@ var controls_mode:OptionButton
 var controls_action:OptionButton
 var controls_notice:Label
 var capturing_key:=false
-var direct_zoom:=4.3
-var direct_pitch:=.24
+const DIRECT_DISTANCE=4.3
+const DIRECT_PITCH=.24
 var camera_tilt:=0.8
 var mouse_sensitivity:=0.008
 const Kingdom = preload("res://systems/kingdom.gd")
@@ -231,7 +231,7 @@ var current_seed := 42
 var clock_label: Label
 var config := ConfigFile.new()
 var fullscreen := false
-const FIELD_BUILD="Phase 22 • v2.20"
+const FIELD_BUILD="Phase 22 • v2.21"
 const FrontierFog=preload("res://systems/frontier_fog.gd")
 const FrontierHolds=preload("res://systems/frontier_holds.gd")
 var frontier_fog:RefCounted
@@ -555,7 +555,7 @@ func make_hud() -> void:
 	character_hud.reparent(hud)
 	var movement:=VBoxContainer.new()
 	character_hud.add_child(movement)
-	label(movement,"Shift sprint • Right-drag camera",14)
+	label(movement,"Shift sprint • Right-drag to turn",14)
 	stamina_meter=make_stamina_meter(movement)
 	character_hud.hide()
 	var orders:=HBoxContainer.new()
@@ -683,7 +683,7 @@ func refresh_strategy_hud(delta:float)->void:
 	minimap.frontier_fog=frontier_fog
 	minimap.kingdom=kingdom
 	minimap.camera_center=Vector2(focus.x,focus.z) if not direct_mode else Vector2(residents.actors[residents.controlled].position.x,residents.actors[residents.controlled].position.z)
-	minimap.camera_area=Vector2(distance,distance*0.68) if not direct_mode else Vector2.ONE*direct_zoom
+	minimap.camera_area=Vector2(distance,distance*0.68) if not direct_mode else Vector2.ONE*DIRECT_DISTANCE
 	minimap.queue_redraw()
 
 func inspect_hud_resident(id:int)->void:
@@ -1210,17 +1210,12 @@ func update_camera() -> void:
 		var a:Node3D=residents.actors[residents.controlled]
 		camera.projection=Camera3D.PROJECTION_PERSPECTIVE
 		camera.fov=66.0
+		a.rotation.y=yaw
 		var back:=Vector3(sin(yaw),0,cos(yaw))
 		var right:=Vector3(cos(yaw),0,-sin(yaw))
 		var anchor:=a.position+Vector3.UP*1.55
-		var desired:=anchor+right*.64+back*(cos(direct_pitch)*direct_zoom)+Vector3.UP*(sin(direct_pitch)*direct_zoom)
-		desired.y=maxf(desired.y,world.height(desired.x,desired.z)+.45)
-		var query:=PhysicsRayQueryParameters3D.create(anchor,desired)
-		var hit:=get_world_3d().direct_space_state.intersect_ray(query)
-		if not hit.is_empty():
-			var hit_distance:float=anchor.distance_to(hit.position)
-			desired=anchor+anchor.direction_to(desired)*maxf(.14,hit_distance-.18)
-		camera.position=desired
+		var shoulder:=right*.64+back*(cos(DIRECT_PITCH)*DIRECT_DISTANCE)+Vector3.UP*(sin(DIRECT_PITCH)*DIRECT_DISTANCE)
+		camera.position=direct_camera_position(anchor,shoulder,back,right)
 		camera.look_at(anchor-back*.9+right*.3)
 		return
 	camera.fov=55.0
@@ -1234,6 +1229,26 @@ func update_camera() -> void:
 	camera.projection=Camera3D.PROJECTION_PERSPECTIVE
 	camera.position=focus+Vector3(sin(yaw)*distance*0.75,distance*camera_tilt,cos(yaw)*distance*0.75)
 	camera.look_at(focus)
+
+func direct_camera_position(anchor:Vector3,shoulder:Vector3,back:Vector3,right:Vector3)->Vector3:
+	var space:=get_world_3d().direct_space_state
+	var offsets:Array[Vector3]=[
+		shoulder,
+		-right*.64+back*2.2+Vector3.UP*1.55,
+		right*.64+back*2.2+Vector3.UP*1.55,
+		back*.65+Vector3.UP*2.4,
+	]
+	var best:=anchor
+	for offset in offsets:
+		var desired:=anchor+offset
+		desired.y=maxf(desired.y,world.height(desired.x,desired.z)+.45)
+		var hit:=space.intersect_ray(PhysicsRayQueryParameters3D.create(anchor,desired))
+		if hit.is_empty():return desired
+		var clearance:=maxf(.14,anchor.distance_to(hit.position)-.18)
+		var position:=anchor+anchor.direction_to(desired)*clearance
+		if clearance>=1.8:return position
+		if clearance>anchor.distance_to(best):best=position
+	return best
 
 func _unhandled_input(event: InputEvent) -> void:
 	if scenario_menu.visible:
@@ -1262,9 +1277,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion and (Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE) or (direct_mode and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT))):
 		if (running or editor_active) and not kingdom_panel.visible:
 			yaw-=event.relative.x*mouse_sensitivity
-			if direct_mode:
-				direct_pitch=clampf(direct_pitch+event.relative.y*mouse_sensitivity,.10,.9)
-			else:
+			if not direct_mode:
 				camera_tilt=clampf(camera_tilt+event.relative.y*mouse_sensitivity,.25,1.6)
 			update_camera()
 		return
@@ -1322,12 +1335,10 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo and key_event(event,"Build"):
 		toggle_construction()
 		return
-	if direct_mode and event is InputEventMouseButton and event.pressed:
-		if event.button_index==MOUSE_BUTTON_LEFT:
+	if direct_mode and event is InputEventMouseButton:
+		if event.pressed and event.button_index==MOUSE_BUTTON_LEFT:
 			attempt_direct_attack()
-			return
-		if event.button_index in [MOUSE_BUTTON_WHEEL_UP,MOUSE_BUTTON_WHEEL_DOWN]:
-			direct_zoom=clampf(direct_zoom+(.6 if event.button_index==MOUSE_BUTTON_WHEEL_DOWN else -.6),2.35,8.0);update_camera();return
+		return
 	if template_mode and event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_RIGHT:
 		template_mode=false;feedback("Placement cancelled.",true);return
 	if command_move_pending and event is InputEventMouseButton and event.pressed:
@@ -3704,13 +3715,30 @@ func field_build_test()->void:
 	assert(graphics_picker.selected==2 and shadows_check.button_pressed)
 	setup_scenario("siege",1)
 	var report:=diagnostic_text()
-	assert(report.contains("Phase 22") and report.contains("Hold the Keep") and report.contains("Seed: 42"))
+	assert(report.contains("Phase 22 • v2.21") and report.contains("Hold the Keep") and report.contains("Seed: 42"))
 	assert(report.contains("Shadows: On | Surface detail: On"))
 	start_direct()
 	for i in 4:await get_tree().process_frame
 	assert(not strategy_navigation.visible)
 	assert(camera.fov==66.0)
 	assert(camera.position.distance_to(residents.actors[residents.controlled].position)<9.0)
+	var actor:Node3D=residents.actors[residents.controlled]
+	var position_before:=camera.position
+	var wheel:=InputEventMouseButton.new()
+	wheel.pressed=true
+	for direction in [MOUSE_BUTTON_WHEEL_UP,MOUSE_BUTTON_WHEEL_DOWN]:
+		wheel.button_index=direction
+		_unhandled_input(wheel)
+		assert(camera.position.is_equal_approx(position_before))
+	var tab:=InputEventKey.new()
+	tab.pressed=true
+	tab.physical_keycode=KEY_TAB
+	_unhandled_input(tab)
+	assert(direct_mode and camera.projection==Camera3D.PROJECTION_PERSPECTIVE)
+	actor.rotation.y=yaw+1.0
+	update_camera()
+	assert(is_equal_approx(actor.rotation.y,yaw))
+	assert(camera.position.is_equal_approx(position_before))
 	assert(direct_interact_button.get_global_rect().end.x<=1266)
 	assert(command_row.get_parent().get_parent().get_parent().get_rect().end.x<=1280)
 	end_direct()

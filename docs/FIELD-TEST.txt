@@ -2,7 +2,7 @@ STRONGHOLD ARCHITECT 3D
 Phase 22 Windows field test
 
 Extract Phase 22.zip and run StrongholdArchitect3D.exe. The main menu
-should say Phase 22. Use an empty save slot for test settlements.
+should say Phase 22 • v2.21. Use an empty save slot for test settlements.
 
 1. Launch and view
    Open Settings and try Performance, Balanced, and High detail.
@@ -61,11 +61,13 @@ to include the build version, graphics options, and last gameplay FPS.
    Look for deposits farther from home and a dungeon entrance.
 
 9. Third-person camera
-   Click the ruler to enter direct control. Right-drag to orbit and
-   use the wheel to adjust distance. Walk near a wall and watch the
-   camera pull in. Use C or Esc to return to the original strategy view.
+   Click the ruler to enter direct control. Right-drag horizontally to
+   turn the character and camera together. Confirm that vertical dragging,
+   the mouse wheel, and Tab leave the shoulder view fixed. Walk near a
+   wall and watch the camera adjust for the obstacle. Press C or Esc to
+   restore the original strategy view.
 
-9. Frontier diplomacy
+10. Frontier diplomacy
 Scout a rival stronghold. Its gate patrol should move while in sight.
 Open the Kingdom map with L. Select the rival and choose Declare war.
 Verify the map shows a raid countdown. Save and reload before it
