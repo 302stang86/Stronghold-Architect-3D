@@ -4,8 +4,11 @@ const Visuals=preload("res://systems/visuals.gd")
 var markers:Array[Node3D]=[]
 var sentries:Array[Node3D]=[]
 var banners:Array[Label3D]=[]
+var terrain:Node3D
+var patrol_time:=0.0
 
 func create(ground:Node3D,regions:Array,seed_value:int,sites:Array,entrances:Array)->void:
+	terrain=ground
 	var random:=RandomNumberGenerator.new()
 	random.seed=seed_value+2135
 	var rotation_offset:=random.randf_range(0,TAU)
@@ -88,6 +91,7 @@ func build_rival(marker:Node3D,guards:Node3D,defense:int)->void:
 		var guard:=Node3D.new()
 		guards.add_child(guard)
 		guard.position=Vector3(-1.6+i*1.6,0,width+1.8)
+		guard.set_meta("patrol_start",guard.position)
 		var body:=block(guard,Vector3(0,.8,0),Vector3(.5,1.45,.38),"plaster")
 		body.material_override=cloth
 		block(guard,Vector3(.37,.85,0),Vector3(.08,1.65,.08),"wood")
@@ -99,11 +103,27 @@ func build_outpost(marker:Node3D)->void:
 		var roof:=block(marker,Vector3(0,2.45,side*.76),Vector3(4.5,.2,1.94),"roof")
 		roof.rotation.x=side*.42
 
+func advance_patrols(dt:float)->void:
+	patrol_time=fmod(patrol_time+dt,TAU*8.0)
+	for group in sentries:
+		if not group.is_visible_in_tree():continue
+		for guard:Node3D in group.get_children():
+			var start:Vector3=guard.get_meta("patrol_start")
+			var phase:=patrol_time*.5
+			var offset:=Vector3(sin(phase)*3.0,0,cos(phase)*.6)
+			var destination:=group.to_global(start+offset)
+			destination.y=terrain.height(destination.x,destination.z)
+			guard.global_position=destination
+			guard.rotation.y=atan2(-cos(phase)*3.0,sin(phase)*.6)
+
 func update_visibility(fog:RefCounted,regions:Array)->void:
 	for i in range(1,markers.size()):
 		var region:Dictionary=regions[i]
 		var knowledge:int=fog.state_at(region.world_position)
 		markers[i].visible=knowledge>0
 		sentries[i].visible=knowledge==2 and region.owner=="Rival"
-		banners[i].text=region.name+" • "+region.owner
-		banners[i].modulate=Color("#f5a494") if region.owner=="Rival" else Color("#c8e2b4")
+		banners[i].text=region.name+" • "+(region.relation if region.owner=="Rival" else region.owner)
+		match region.relation:
+			"Hostile":banners[i].modulate=Color("#f5a494")
+			"Allied":banners[i].modulate=Color("#a4d9ed")
+			_:banners[i].modulate=Color("#e7bc86") if region.owner=="Rival" else Color("#c8e2b4")

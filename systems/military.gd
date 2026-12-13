@@ -148,19 +148,36 @@ func make_enemy(p:Dictionary)->Node3D:
 			var arm:Node3D=residents.box(a,Vector3(0,2,0),Vector3(.4,.4,3.8),timber);arm.rotation.x=-.65
 	var tag:=Label3D.new();tag.text=kind;tag.font_size=26;tag.billboard=BaseMaterial3D.BILLBOARD_ENABLED;tag.modulate=Color("#ff8278");tag.position.y=2.2;a.add_child(tag)
 	a.position=Vector3(p.x,ground.height(p.x,p.z),p.z)
+	if p.has("source"):a.hide()
 	return a
 
-func spawn_raid(force_siege:bool=false,siege_size:int=3)->bool:
+func rival_spawnpoint(origin:Vector2,index:int)->Vector2:
+	var direction:=origin.normalized()
+	for radius in [48.0,42.0,36.0]:
+		for angle in [0.0,.14,-.14,.28,-.28,.42,-.42]:
+			var offset:=direction.orthogonal()*float(index-2)*1.25
+			var point:Vector2=direction.rotated(angle)*radius+offset
+			if dry(point):return point
+	return Vector2.INF
+
+func spawn_raid(force_siege:bool=false,siege_size:int=3,origin:Vector2=Vector2.INF,source:String="")->bool:
 	if not enemies.is_empty() or (raid_size==0 and not force_siege):return false
+	var count:=clampi(siege_size,3,6) if force_siege else mini(raid_size,3+raids)
+	var positions:Array[Vector2]=[]
+	for i in count:
+		var point:=rival_spawnpoint(origin,i) if origin.is_finite() else spawnpoint(i)
+		if not point.is_finite():return false
+		positions.append(point)
 	raids+=1
-	for i in (clampi(siege_size,3,6) if force_siege else mini(raid_size,2+raids)):
-		var pos:=spawnpoint(i)
+	for i in positions.size():
+		var pos:=positions[i]
 		var kind: String="Raider"
 		if physical and (force_siege or raids>=2) and i==0:kind="Battering ram" if raids%2==0 else "Catapult"
 		var p:Dictionary={"x":pos.x,"z":pos.y,"health":65.0 if kind=="Raider" else 120.0,"cooldown":0.0,"kind":kind}
+		if not source.is_empty():p.source=source
 		enemies.append(p);actors.append(make_enemy(p))
 	next_raid=raid_interval
-	message="Raid %d: %d enemies approaching!"%[raids,enemies.size()]
+	message="Raid %d: %d enemies approaching!"%[raids,enemies.size()] if source.is_empty() else "%s is raiding with %d enemies!"%[source,enemies.size()]
 	return true
 
 func nearest_visible_enemy(actor:Node3D,max_range:float)->int:
@@ -359,6 +376,7 @@ static func valid(d:Variant)->bool:
 	for p in d.enemies:
 		if not p is Dictionary or not number(p.get("x"),-512,512) or not number(p.get("z"),-512,512) or not number(p.get("health"),.001,120) or not number(p.get("cooldown"),0,2):return false
 		if p.get("kind","Raider") not in ["Raider","Battering ram","Catapult"]:return false
+		if not p.get("source","") is String or p.get("source","").length()>50:return false
 	for i in d.orders:
 		if not i is int or i<0 or i>=75:return false
 		var o=d.orders[i]
@@ -388,7 +406,8 @@ func restore(d:Dictionary)->void:
 	next_raid=d.next_raid;raids=d.raids;defeated=d.defeated;auto_raids=d.auto_raids
 	starter_claimed=d.get("starter_claimed",false)
 	for p in enemies:actors.append(make_enemy(p))
-	message="Military progress restored."
+	var source:String=enemies[0].get("source","") if not enemies.is_empty() else ""
+	message="Military progress restored." if source.is_empty() else "%s raid in progress."%source
 
 
 func siege_hit(target:int,damage:float,origin:Vector3)->void:

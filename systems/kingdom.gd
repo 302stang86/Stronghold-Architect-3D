@@ -1,5 +1,6 @@
 extends RefCounted
 # Regional strategy layer: connected territories, delayed missions and physical storage arrivals.
+const TRUCE_COST=25
 const GOODS=["wood","stone","food","iron"]
 const PRICE={"wood":12,"stone":15,"food":10,"iron":25}
 var regions:Array=[]
@@ -38,8 +39,45 @@ func negotiate(i:int)->String:
 	if not available(i) or regions[i].owner=="Home" or busy(i):return "Territory unavailable."
 	var r:Dictionary=regions[i]
 	if r.relation=="Allied":return "Already allied."
+	if r.relation=="Hostile":return "Agree to a truce before negotiating an alliance."
 	if not economy.spend("gold",20):return "Need 20 gold."
 	r.relation="Allied";notice="Alliance agreed with "+r.name;return ""
+func declare_war(i:int)->String:
+	if not requires_discovery or not available(i) or regions[i].owner!="Rival" or regions[i].relation!="Neutral" or busy(i):
+		return "Choose a discovered rival with neutral relations."
+	if gameplay.difficulty==0:return "War is disabled in Peaceful mode."
+	make_hostile(regions[i])
+	notice="War declared against "+regions[i].name+". Prepare for retaliation."
+	return ""
+
+func make_hostile(region:Dictionary)->void:
+	if region.relation=="Hostile":return
+	region.relation="Hostile"
+	region.raid_timer=raid_delay()
+
+func truce(i:int)->String:
+	if not requires_discovery or not available(i) or regions[i].relation!="Hostile" or busy(i):
+		return "Choose a hostile rival with no active expedition."
+	if not economy.spend("gold",TRUCE_COST):return "Need %d gold."%TRUCE_COST
+	var region:Dictionary=regions[i]
+	region.relation="Neutral"
+	region.erase("raid_timer")
+	notice="Truce agreed with "+region.name+". Raiders already in the field will continue fighting."
+	return ""
+
+func raid_delay()->float:
+	return 120.0 if gameplay.difficulty==1 else 90.0 if gameplay.difficulty==2 else 65.0
+
+func advance_rival_raids(dt:float)->void:
+	if not requires_discovery or gameplay.difficulty==0 or not military.auto_raids:return
+	for i in range(1,regions.size()):
+		var region:Dictionary=regions[i]
+		if not known(i) or region.owner!="Rival" or region.relation!="Hostile":continue
+		region.raid_timer=maxf(0,float(region.get("raid_timer",raid_delay()))-dt)
+		if region.raid_timer==0.0 and military.spawn_raid(false,3,region.world_position,region.name):
+			region.raid_timer=raid_delay()
+			notice="Raiders dispatched by "+region.name+"."
+
 func trade_price(good:String,quantity:int,buy:bool)->int:
 	if not PRICE.has(good) or quantity<5 or quantity>50:return 0
 	var full_batch:int=PRICE[good] if buy else int(PRICE[good])-3
@@ -70,6 +108,7 @@ func invade(i:int,ids:Array)->String:
 		if id in military.soldiers() and not gameplay.jobs.has(id) and id!=residents.controlled and id not in chosen:chosen.append(id)
 	if chosen.is_empty():return "Select available soldiers."
 	if not economy.spend("food",5*chosen.size()):return "Need 5 food per soldier."
+	if requires_discovery:make_hostile(regions[i])
 	for id in chosen:
 		residents.away[id]=true;residents.actors[id].hide();military.orders.erase(id);gameplay.move_orders.erase(id);gameplay.move_queue.erase(id);gameplay.clear_travel(id);gameplay.selected_ids.erase(id)
 	missions.append({"kind":"Attack","target":i,"time":35.0,"ids":chosen,"good":"","amount":0});notice="Army marching to "+regions[i].name;return ""
@@ -97,7 +136,11 @@ func tick(dt:float)->void:
 				for id in m.ids:
 					var p:Dictionary=residents.profiles[id]
 					p.health=maxf(0,p.health-(18.0 if victory else 65.0))
-				if victory:r.owner="Home";r.relation="Neutral";r.claimed_by="conquest"
+				if victory:
+					r.owner="Home"
+					r.relation="Neutral"
+					r.claimed_by="conquest"
+					r.erase("raid_timer")
 				notice=("Captured " if victory else "Defeated at ")+r.name+"; army returning."
 				m.kind="Return";m.time=35.0;continue
 			"Return":
@@ -114,6 +157,8 @@ func tick(dt:float)->void:
 				if m.kind in ["Buy","Sell"]:completed_trades+=1
 				notice="Caravan delivered from "+r.name
 		missions.erase(m)
+	advance_rival_raids(dt)
+
 func snapshot()->Dictionary:
 	return {"version":1,"regions":regions.duplicate(true),"missions":missions.duplicate(true),"completed_trades":completed_trades}
 static func valid(d:Variant)->bool:
@@ -122,9 +167,12 @@ static func valid(d:Variant)->bool:
 	if not delivered is int or delivered<0:return false
 	if d.regions.size()<7 or d.regions.size()>13 or d.missions.size()>40:return false
 	for r in d.regions:
-		if not r is Dictionary or not r.get("name") is String or not r.get("pos") is Vector2 or not r.pos.is_finite() or r.get("owner") not in ["Home","Neutral","Rival"] or r.get("relation") not in ["Neutral","Allied"] or r.get("good") not in GOODS:return false
+		if not r is Dictionary or not r.get("name") is String or not r.get("pos") is Vector2 or not r.pos.is_finite() or r.get("owner") not in ["Home","Neutral","Rival"] or r.get("relation") not in ["Neutral","Allied","Hostile"] or r.get("good") not in GOODS:return false
 		var world_point:Variant=r.get("world_position",Vector2.ZERO)
 		if not world_point is Vector2 or not world_point.is_finite() or absf(world_point.x)>128 or absf(world_point.y)>128:return false
+		if r.relation=="Hostile":
+			var timer:Variant=r.get("raid_timer")
+			if r.owner!="Rival" or not r.has("world_position") or not (timer is float or timer is int) or not is_finite(float(timer)) or timer<0 or timer>120:return false
 		if r.get("claimed_by","") not in ["","outpost","conquest"]:return false
 		for k in ["defense","timer"]:
 			if not (r.get(k) is int or r.get(k) is float) or not is_finite(float(r[k])):return false

@@ -1,8 +1,8 @@
 STRONGHOLD ARCHITECT 3D
-Phase 21 Windows field test
+Phase 22 Windows field test
 
-Extract Phase 21.zip and run StrongholdArchitect3D.exe. The main menu
-should say Phase 21. Use an empty save slot for test settlements.
+Extract Phase 22.zip and run StrongholdArchitect3D.exe. The main menu
+should say Phase 22. Use an empty save slot for test settlements.
 
 1. Launch and view
    Open Settings and try Performance, Balanced, and High detail.
@@ -52,7 +52,7 @@ to include the build version, graphics options, and last gameplay FPS.
    In a dungeon, open a chest, abandon with confirmation, and reenter.
    Recover the same cache and use the entrance to bank it once.
 
-8. Phase 21 frontier checks
+8. Frontier generation and fog checks
    Choose New frontier settlement. Moving the camera should leave
    unvisited areas dark. Move a resident to reveal the terrain, then
    move them away. Ground you've visited should stay dimmed.
@@ -64,3 +64,11 @@ to include the build version, graphics options, and last gameplay FPS.
    Click the ruler to enter direct control. Right-drag to orbit and
    use the wheel to adjust distance. Walk near a wall and watch the
    camera pull in. Use C or Esc to return to the original strategy view.
+
+9. Frontier diplomacy
+Scout a rival stronghold. Its gate patrol should move while in sight.
+Open the Kingdom map with L. Select the rival and choose Declare war.
+Verify the map shows a raid countdown. Save and reload before it
+expires. Unpause and confirm that the raid comes from the rival's side
+of the map. A truce costs 25 gold and stops future raids from that rival.
+Active raiders stay in the field. Peaceful disables war declarations.

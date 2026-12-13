@@ -59,6 +59,8 @@ var kingdom_info:Label
 var kingdom_army:ItemList
 var kingdom_goods:OptionButton
 var kingdom_quantity:SpinBox
+var kingdom_war:Button
+var kingdom_truce:Button
 var kingdom_buy:Button
 var kingdom_sell:Button
 var kingdom_mission_board:ItemList
@@ -229,7 +231,7 @@ var current_seed := 42
 var clock_label: Label
 var config := ConfigFile.new()
 var fullscreen := false
-const FIELD_BUILD="Phase 21 • v2.10"
+const FIELD_BUILD="Phase 22 • v2.20"
 const FrontierFog=preload("res://systems/frontier_fog.gd")
 const FrontierHolds=preload("res://systems/frontier_holds.gd")
 var frontier_fog:RefCounted
@@ -1449,6 +1451,7 @@ func _process(delta: float) -> void:
 		if is_instance_valid(gameplay):gameplay.tick(delta*speed)
 		military.tick(delta*speed)
 		if kingdom!=null:kingdom.tick(delta*speed)
+		if is_instance_valid(frontier_holds):frontier_holds.advance_patrols(delta*speed)
 		if scenario!=null:
 			var was_active:bool=scenario.result=="active"
 			scenario.tick(gameplay,residents,military,kingdom)
@@ -3075,6 +3078,10 @@ func make_kingdom()->void:
 	var actions:=HBoxContainer.new();right.add_child(actions)
 	button(actions,"Alliance • 20 gold",func():kingdom_action("Alliance"))
 	button(actions,"Build outpost",func():kingdom_action("Outpost"))
+	kingdom_war=button(actions,"Declare war",func():kingdom_action("War"))
+	kingdom_truce=button(actions,"Truce • %d gold"%Kingdom.TRUCE_COST,func():kingdom_action("Truce"))
+	kingdom_war.tooltip_text="Hostile rivals can send raids against your settlement."
+	kingdom_truce.tooltip_text="Stops future raids from this rival. Raiders already in the field will continue fighting."
 	var trade_row:=HBoxContainer.new();right.add_child(trade_row)
 	kingdom_goods=choice(trade_row,Kingdom.GOODS)
 	kingdom_quantity=SpinBox.new()
@@ -3146,10 +3153,26 @@ func refresh_kingdom()->void:
 		b.position=r.pos*kingdom_map.size-b.size/2
 		b.modulate=Color("#a6e6a3") if r.owner=="Home" else Color("#e7bc86") if r.owner=="Neutral" else Color("#efa0a0")
 		if r.relation=="Allied":b.modulate=Color("#a4d9ed")
+		elif r.relation=="Hostile":b.modulate=Color("#ff7b6c")
+		elif frontier_fog!=null and r.owner=="Rival":b.modulate=Color("#e6cd94")
 		b.disabled=i==kingdom_target
 	if not kingdom.known(kingdom_target):kingdom_target=0
 	var r:Dictionary=kingdom.regions[kingdom_target]
+	var rival:bool=frontier_fog!=null and kingdom.available(kingdom_target) and r.owner=="Rival"
+	kingdom_war.visible=rival and r.relation=="Neutral"
+	kingdom_war.disabled=gameplay.difficulty==0 or kingdom.busy(kingdom_target)
+	kingdom_truce.visible=rival and r.relation=="Hostile"
+	kingdom_truce.disabled=kingdom.busy(kingdom_target)
 	var report:String="%s • %s • %s\nDefense %d • Regional supply: %s\nOwned: %d/%d • Active missions: %d\n"%[r.name,r.owner,r.relation,r.defense,r.good,kingdom.regions.filter(func(x):return x.owner=="Home").size(),kingdom.regions.size(),kingdom.missions.size()]
+	if rival and r.relation=="Hostile":
+		if gameplay.difficulty==0 or not military.auto_raids:
+			report+="Rival raids disabled\n"
+		elif military.enemies.any(func(enemy):return enemy.get("source","")==r.name):
+			report+="Rival raid in progress\n"
+		elif r.raid_timer<=0:
+			report+="Rival raid ready to depart\n"
+		else:
+			report+="Rival raid ready in %d s\n"%ceili(r.raid_timer)
 	for m in kingdom.missions:
 		if m.target==kingdom_target:report+="%s: %.0fs • %d units/cargo\n"%[m.kind,m.time,m.ids.size()+m.amount]
 	var good:String=kingdom_goods.get_item_text(kingdom_goods.selected)
@@ -3180,6 +3203,8 @@ func kingdom_action(action:String)->void:
 	match action:
 		"Alliance":err=kingdom.negotiate(kingdom_target)
 		"Outpost":err=kingdom.establish(kingdom_target)
+		"War":err=kingdom.declare_war(kingdom_target)
+		"Truce":err=kingdom.truce(kingdom_target)
 		"Buy","Sell":err=kingdom.trade(kingdom_target,kingdom_goods.get_item_text(kingdom_goods.selected),action=="Buy",int(kingdom_quantity.value))
 		"Attack":
 			var ids:Array=[]
@@ -3679,7 +3704,7 @@ func field_build_test()->void:
 	assert(graphics_picker.selected==2 and shadows_check.button_pressed)
 	setup_scenario("siege",1)
 	var report:=diagnostic_text()
-	assert(report.contains("Phase 21") and report.contains("Hold the Keep") and report.contains("Seed: 42"))
+	assert(report.contains("Phase 22") and report.contains("Hold the Keep") and report.contains("Seed: 42"))
 	assert(report.contains("Shadows: On | Surface detail: On"))
 	start_direct()
 	for i in 4:await get_tree().process_frame
@@ -3803,6 +3828,7 @@ func frontier_test()->void:
 	paused=true
 	assert(kingdom.requires_discovery and not kingdom.known(2))
 	assert(not frontier_holds.markers[2].visible and kingdom.trade(2,"wood",true)!="")
+	assert(kingdom.declare_war(2)!="")
 	for i in 4:await get_tree().process_frame
 	var location:Vector2=kingdom.regions[2].world_position
 	var actor:Node3D=residents.actors[1]
@@ -3812,6 +3838,12 @@ func frontier_test()->void:
 	assert(kingdom.known(2) and frontier_fog.state_at(location)==FrontierFog.VISIBLE)
 	assert(frontier_holds.markers[2].visible and frontier_holds.sentries[2].visible)
 	assert(kingdom.regions[2].relation=="Neutral")
+	kingdom.tick(125.0)
+	assert(military.enemies.is_empty())
+	var guard:Node3D=frontier_holds.sentries[2].get_child(0)
+	var patrol_start:=guard.position
+	frontier_holds.advance_patrols(1.0)
+	assert(guard.position.distance_to(patrol_start)>0.5)
 	focus=Vector3(location.x,world.height(location.x,location.y),location.y)
 	update_camera()
 	for i in 3:await get_tree().process_frame
@@ -3821,11 +3853,43 @@ func frontier_test()->void:
 	assert(not frontier_holds.sentries[2].visible)
 	open_kingdom()
 	assert(kingdom_buttons[2].visible and not kingdom_buttons[3].visible)
+	kingdom_target=2
+	var original_difficulty:int=gameplay.difficulty
+	gameplay.difficulty=0
+	refresh_kingdom()
+	assert(kingdom_war.visible and kingdom_war.disabled and kingdom.declare_war(2)!="")
+	gameplay.difficulty=original_difficulty
+	kingdom_action("War")
+	assert(kingdom.regions[2].relation=="Hostile" and kingdom_truce.visible)
+	var delay:float=kingdom.regions[2].raid_timer
+	military.auto_raids=false
+	kingdom.tick(5.0)
+	assert(kingdom.regions[2].raid_timer==delay)
+	military.auto_raids=true
+	var saved_timer:=1.0
+	kingdom.tick(delay-saved_timer)
+	assert(military.enemies.is_empty() and kingdom.regions[2].raid_timer==saved_timer)
 	var path:="user://frontier-test.cfg"
 	assert(save_game(path))
 	load_game(path)
 	assert(frontier_fog!=null and kingdom.known(2) and not kingdom.known(3))
 	assert(frontier_fog.state_at(location)==FrontierFog.EXPLORED)
+	assert(kingdom.regions[2].relation=="Hostile" and kingdom.regions[2].raid_timer==saved_timer)
+	kingdom.tick(saved_timer)
+	assert(not military.enemies.is_empty())
+	for enemy in military.enemies:
+		assert(enemy.source==kingdom.regions[2].name)
+		assert(Vector2(enemy.x,enemy.z).normalized().dot(location.normalized())>.8)
+	assert(save_game(path))
+	load_game(path)
+	var active_count:int=military.enemies.size()
+	assert(active_count>0 and military.enemies[0].source==kingdom.regions[2].name)
+	var gold:int=economy.amount("gold")
+	assert(kingdom.negotiate(2)!="" and kingdom.truce(2)=="")
+	assert(economy.amount("gold")==gold-Kingdom.TRUCE_COST)
+	assert(kingdom.regions[2].relation=="Neutral" and not kingdom.regions[2].has("raid_timer"))
+	kingdom.tick(125.0)
+	assert(military.enemies.size()==active_count)
 	for suffix in ["",".bak",".tmp",".bak.tmp"]:DirAccess.remove_absolute(path+suffix)
 	print("FRONTIER_PASS")
 	get_tree().quit()
