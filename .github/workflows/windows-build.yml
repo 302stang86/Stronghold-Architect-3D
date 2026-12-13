@@ -149,6 +149,7 @@ jobs:
         with:
           artifact-ids: ${{ needs.build.outputs.artifact_id }}
           path: release-files
+          merge-multiple: true
       - name: Publish tested Windows executable
         env:
           GH_TOKEN: ${{ github.token }}
