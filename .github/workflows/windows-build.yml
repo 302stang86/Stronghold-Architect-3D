@@ -5,10 +5,15 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      artifact_id: ${{ steps.windows_artifact.outputs.artifact-id }}
     env:
       GODOT_VERSION: 4.7.2
     steps:
@@ -111,9 +116,60 @@ jobs:
           file build/StrongholdArchitect3D.exe
           cp docs/WINDOWS-QUICK-START.txt build/START-HERE.txt
           cp docs/FIELD-TEST.txt build/FIELD-TEST.txt
+      - name: Verify Windows launcher syntax
+        shell: pwsh
+        run: |
+          $lines = Get-Content -LiteralPath distribution/Play-StrongholdArchitect3D.cmd
+          $commands = @($lines | Where-Object { $_ -match '^  "' } | ForEach-Object {
+            [regex]::Match($_,'^  "(.*)"(?: \^)?$').Groups[1].Value
+          }) -join " "
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseInput($commands,[ref]$tokens,[ref]$errors) | Out-Null
+          if ($commands.Length -lt 500 -or $errors.Count -gt 0) { throw ($errors -join "`n") }
       - uses: actions/upload-artifact@v4
+        id: windows_artifact
         with:
           name: Phase 21
           path: build/
           if-no-files-found: error
           retention-days: 30
+
+
+  publish-windows:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: release-files
+      - name: Publish tested Windows executable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          latest_main="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          if [ "$latest_main" != "$GITHUB_SHA" ]; then
+            echo "A newer main revision is available. Skipping this release."
+            exit 0
+          fi
+          tag="Windows-${GITHUB_SHA:0:12}"
+          sha256sum release-files/StrongholdArchitect3D.exe | cut -d ' ' -f 1 > release-files/StrongholdArchitect3D.sha256
+          cp distribution/Play-StrongholdArchitect3D.cmd release-files/
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" \
+              release-files/StrongholdArchitect3D.exe \
+              release-files/StrongholdArchitect3D.sha256 \
+              release-files/Play-StrongholdArchitect3D.cmd \
+              release-files/START-HERE.txt \
+              release-files/FIELD-TEST.txt \
+              --target "$GITHUB_SHA" --latest \
+              --title "Stronghold Architect 3D Windows (${GITHUB_SHA:0:7})" \
+              --notes "Tested Windows x64 executable and checksum. The optional launcher updates the existing Phase 20 installation in place."
+          fi
