@@ -47,7 +47,8 @@ var controls_mode:OptionButton
 var controls_action:OptionButton
 var controls_notice:Label
 var capturing_key:=false
-var direct_zoom:=7.0
+var direct_zoom:=4.3
+var direct_pitch:=.24
 var camera_tilt:=0.8
 var mouse_sensitivity:=0.008
 const Kingdom = preload("res://systems/kingdom.gd")
@@ -552,7 +553,7 @@ func make_hud() -> void:
 	character_hud.reparent(hud)
 	var movement:=VBoxContainer.new()
 	character_hud.add_child(movement)
-	label(movement,"Hold Shift to sprint",14)
+	label(movement,"Shift sprint • Right-drag camera",14)
 	stamina_meter=make_stamina_meter(movement)
 	character_hud.hide()
 	var orders:=HBoxContainer.new()
@@ -1040,9 +1041,10 @@ func save_game(destination:String="",automatic:bool=false) -> bool:
 	snapshot.set_value("settlement","day_seconds",day_seconds)
 	snapshot.set_value("settlement","speed",speed)
 	snapshot.set_value("settlement","paused",paused)
-	snapshot.set_value("camera","focus",focus)
-	snapshot.set_value("camera","yaw",yaw)
-	snapshot.set_value("camera","distance",distance)
+	var camera_state:=direct_camera if direct_mode else {}
+	snapshot.set_value("camera","focus",camera_state.get("focus",focus))
+	snapshot.set_value("camera","yaw",camera_state.get("yaw",yaw))
+	snapshot.set_value("camera","distance",camera_state.get("distance",distance))
 	var temp:=destination+".tmp"
 	var err:=snapshot.save(temp)
 	if err==OK and not read_valid(ConfigFile.new(),temp):
@@ -1205,9 +1207,21 @@ func update_camera() -> void:
 	if direct_mode and is_instance_valid(residents) and residents.controlled>=0:
 		var a:Node3D=residents.actors[residents.controlled]
 		camera.projection=Camera3D.PROJECTION_PERSPECTIVE
-		camera.position=a.position+Vector3(sin(yaw)*direct_zoom,direct_zoom*.57,cos(yaw)*direct_zoom)
-		camera.look_at(a.position+Vector3.UP*1.15)
+		camera.fov=66.0
+		var back:=Vector3(sin(yaw),0,cos(yaw))
+		var right:=Vector3(cos(yaw),0,-sin(yaw))
+		var anchor:=a.position+Vector3.UP*1.55
+		var desired:=anchor+right*.64+back*(cos(direct_pitch)*direct_zoom)+Vector3.UP*(sin(direct_pitch)*direct_zoom)
+		desired.y=maxf(desired.y,world.height(desired.x,desired.z)+.45)
+		var query:=PhysicsRayQueryParameters3D.create(anchor,desired)
+		var hit:=get_world_3d().direct_space_state.intersect_ray(query)
+		if not hit.is_empty():
+			var hit_distance:float=anchor.distance_to(hit.position)
+			desired=anchor+anchor.direction_to(desired)*maxf(.14,hit_distance-.18)
+		camera.position=desired
+		camera.look_at(anchor-back*.9+right*.3)
 		return
+	camera.fov=55.0
 	camera.far=2500 if editor_active else 1000
 	if (editor_active and top_view) or (not editor_active and strategy_top):
 		camera.projection=Camera3D.PROJECTION_ORTHOGONAL
@@ -1246,7 +1260,10 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion and (Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE) or (direct_mode and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT))):
 		if (running or editor_active) and not kingdom_panel.visible:
 			yaw-=event.relative.x*mouse_sensitivity
-			camera_tilt=clampf(camera_tilt+event.relative.y*mouse_sensitivity,.25,1.6)
+			if direct_mode:
+				direct_pitch=clampf(direct_pitch+event.relative.y*mouse_sensitivity,.10,.9)
+			else:
+				camera_tilt=clampf(camera_tilt+event.relative.y*mouse_sensitivity,.25,1.6)
 			update_camera()
 		return
 	if kingdom_panel.visible:
@@ -1308,7 +1325,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			attempt_direct_attack()
 			return
 		if event.button_index in [MOUSE_BUTTON_WHEEL_UP,MOUSE_BUTTON_WHEEL_DOWN]:
-			direct_zoom=clampf(direct_zoom+(1 if event.button_index==MOUSE_BUTTON_WHEEL_DOWN else -1),3,14);update_camera();return
+			direct_zoom=clampf(direct_zoom+(.6 if event.button_index==MOUSE_BUTTON_WHEEL_DOWN else -.6),2.35,8.0);update_camera();return
 	if template_mode and event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_RIGHT:
 		template_mode=false;feedback("Placement cancelled.",true);return
 	if command_move_pending and event is InputEventMouseButton and event.pressed:
@@ -2064,6 +2081,7 @@ func start_direct()->void:
 	military_panel.hide();rally_pending=false
 	direct_camera={"focus":focus,"yaw":yaw,"distance":distance}
 	residents.controlled=i;direct_mode=true
+	yaw=residents.actors[i].rotation.y
 	gameplay_panel.hide();template_mode=false;command_move_pending=false
 	economy_panel.hide();resident_panel.hide();building=false;construction_panel.hide()
 	feedback("Direct control: "+residents.profiles[i].name+" • Hold Shift to sprint",true)
@@ -2665,6 +2683,11 @@ func world_click(e:InputEventMouseButton)->void:
 			move_selected(p,e.shift_pressed)
 		else:
 			feedback("Choose clear, dry ground.",false)
+		return
+	if person>=0 and pixels<=16.0 and not e.shift_pressed and residents.profiles[person].role=="Ruler":
+		gameplay.selected_ids=[person]
+		resident_picker.select(person)
+		start_direct()
 		return
 	if person>=0 and (nearest<0 or e.shift_pressed):
 		if not e.shift_pressed:gameplay.selected_ids.clear()
@@ -3661,8 +3684,17 @@ func field_build_test()->void:
 	start_direct()
 	for i in 4:await get_tree().process_frame
 	assert(not strategy_navigation.visible)
+	assert(camera.fov==66.0)
+	assert(camera.position.distance_to(residents.actors[residents.controlled].position)<9.0)
 	assert(direct_interact_button.get_global_rect().end.x<=1266)
 	assert(command_row.get_parent().get_parent().get_parent().get_rect().end.x<=1280)
+	end_direct()
+	assert(camera.fov==55.0)
+	var click:=InputEventMouseButton.new()
+	click.button_index=MOUSE_BUTTON_LEFT
+	click.position=camera.unproject_position(residents.actors[0].position+Vector3.UP)
+	world_click(click)
+	assert(direct_mode and residents.controlled==0)
 	end_direct()
 	high_quality=original_shadows
 	enhanced_detail=original_detail

@@ -119,3 +119,5 @@ Phase 16 adds two-point soldier patrols and selected-unit movement routes on the
 
 ## Phase 21 — Frontier scouting
 New frontier settlements generate terrain, forty deposits, three dungeon entrances and regional strongholds from the world seed. Deposit allocation is 20% nearby, 35% mid-range and 45% distant. Nearby wood and stone support the initial settlement. Residents and watchtowers reveal terrain. Explored ground stays dim when no friendly unit is nearby, and rivals must be discovered before kingdom actions can target them. The fog state saves with the settlement. Existing saves, scenarios, and custom map previews use their original rules.
+
+Click the ruler to enter an over-the-shoulder third-person view. To control another resident, select them and use the direct-control binding (C by default). Hold the right mouse button and drag to orbit, scroll to change camera distance, and press C or Esc to return to strategy.

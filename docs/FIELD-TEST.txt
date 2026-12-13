@@ -59,3 +59,8 @@ to include the build version, graphics options, and last gameplay FPS.
    Scout until you find a rival stronghold. The Kingdom map should
    list it after discovery. Save and load to verify discovery persists.
    Look for deposits farther from home and a dungeon entrance.
+
+9. Third-person camera
+   Click the ruler to enter direct control. Right-drag to orbit and
+   use the wheel to adjust distance. Walk near a wall and watch the
+   camera pull in. Use C or Esc to return to the original strategy view.
