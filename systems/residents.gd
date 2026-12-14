@@ -1,10 +1,13 @@
 extends Node3D
+const RulerVisual=preload("res://systems/ruler_visual.gd")
 const ROLES=["Ruler","Guard","Worker","Servant","Scout","Farmer","Builder","Lumberjack","Miner","Blacksmith","Cook","Healer","Scholar","Archer","Swordsman","Spearman","Gatherer"]
 const OUTFITS=["Tunic","Robe","Leather armor","Chainmail","Plate armor"]
 const HAIR=["Short","Long","Bald","Hood"]
 const PERSONALITIES=["Calm","Brave","Diligent","Curious"]
 const COLORS=["#455c7c","#925346","#87734a","#596f42","#74546e","#b9a17b"]
+const STUDIO_NPCS=["","cedric","elara","rowan","mira","gareth","lysa","bran","nessa","finch"]
 const NAMES=["Aldric","Cedric","Elara","Rowan","Mira","Gareth","Lysa","Bran","Nessa","Finch"]
+var studio_slots:Dictionary={}
 var profiles:Array=[]
 var actors:Array[Node3D]=[]
 var ground:Node3D
@@ -15,12 +18,12 @@ var elapsed:=0.0
 var targets:Array[Vector2]=[]
 var rng:=RandomNumberGenerator.new()
 
-func setup(w:Node3D,seed_value:int)->void:
+func setup(w:Node3D,seed_value:int,population:int=10)->void:
 	ground=w
 	rng.seed=seed_value
 	for n in w.get_children():
 		if str(n.name).begins_with("Resident_"):w.remove_child(n);n.queue_free()
-	for i in 10:
+	for i in range(clampi(population,1,NAMES.size())):
 		var role:String=["Ruler","Guard","Guard","Worker","Worker","Worker","Worker","Servant","Servant","Scout"][i]
 		var pos:=Vector2(-8+i*1.7,9+sin(i*2.0)*4)
 		profiles.append({"name":NAMES[i],"role":role,"outfit":"Chainmail" if role=="Guard" else "Tunic","hair":HAIR[i%HAIR.size()],"color":COLORS[i%COLORS.size()],"height":1.0,"width":1.0,"skin":i%3,"personality":PERSONALITIES[i%4],"health":100.0,"energy":100.0,"hunger":100.0,"morale":90.0,"x":pos.x,"z":pos.y,"job":"Automatic"})
@@ -78,12 +81,32 @@ func ball(parent:Node3D,pos:Vector3,r:float,m:Material)->MeshInstance3D:
 		if sphere_cache.size()<64:sphere_cache[r]=shape
 	return mesh(parent,shape,pos,m)
 
+func studio_scene(i:int)->PackedScene:
+	return studio_asset(int(studio_slots.get(i,i)))
+
+static func studio_asset(i:int)->PackedScene:
+	if i==0:return RulerVisual.MODEL
+	if i<0 or i>=STUDIO_NPCS.size():return null
+	return load("res://assets/characters/npcs/%s.glb"%STUDIO_NPCS[i]) as PackedScene
+
 func model(i:int)->Node3D:
 	var p:Dictionary=profiles[i]
 	var a:=Node3D.new();a.name="Resident_%02d"%i
 	ground.add_child(a)
-	var body:=Node3D.new();body.name="Body";a.add_child(body)
+	var studio:=studio_scene(i)
+	var body:Node3D
+	if studio!=null:
+		var avatar:=RulerVisual.new()
+		avatar.model=studio
+		body=avatar
+	else:
+		body=Node3D.new()
+	body.name="Body"
 	body.scale=Vector3(p.width,p.height,p.width)
+	a.add_child(body)
+	a.position=Vector3(p.x,ground.height(p.x,p.z),p.z)
+	a.visible=p.health>0
+	if studio!=null:return a
 	var cloth:=material(p.color)
 	var skin:=material(["#d7ab87","#aa7754","#765038"][int(p.skin)])
 	var leather:=material("#59402d")
@@ -125,8 +148,6 @@ func model(i:int)->Node3D:
 			box(body,Vector3(.42,1.1,.1),Vector3(.07,1.85,.07),leather)
 			box(body,Vector3(.42,2.08,.1),Vector3(.12,.28,.09),iron)
 		else:box(body,Vector3(.4,.85,.1),Vector3(.07,.85,.09),iron)
-	a.position=Vector3(p.x,ground.height(p.x,p.z),p.z)
-	a.visible=p.health>0
 	return a
 
 func rebuild()->void:
@@ -185,6 +206,10 @@ func move_actor(i:int,dir:Vector2,delta:float)->bool:
 	return true
 
 func show_attack(actor:Node3D)->void:
+	var ruler:=actor.get_node_or_null("Body") as RulerVisual
+	if ruler!=null:
+		ruler.swing()
+		return
 	var arm:=actor.get_node_or_null("Body/ArmR") as Node3D
 	if arm==null:
 		return
@@ -193,8 +218,11 @@ func show_attack(actor:Node3D)->void:
 	swing.tween_property(arm,"rotation:z",1.7,0.09)
 	swing.tween_property(arm,"rotation:z",0.0,0.22)
 
-func animate(i:int,moving:bool)->void:
+func animate(i:int,moving:bool,sprinting:bool=false,frozen:bool=false)->void:
 	var body:=actors[i].get_node("Body")
+	if body is RulerVisual:
+		body.play_motion(moving,sprinting,frozen)
+		return
 	var swing:=sin(elapsed*10+i)*.55 if moving else sin(elapsed*2+i)*.025
 	body.get_node("LegL").rotation.x=swing
 	body.get_node("LegR").rotation.x=-swing
@@ -203,6 +231,9 @@ func animate(i:int,moving:bool)->void:
 
 func animate_work(i:int,kind:String)->void:
 	var body:=actors[i].get_node("Body")
+	if body is RulerVisual:
+		body.work()
+		return
 	var strike:=sin(elapsed*7.0+i)
 	if kind=="Farmland":
 		body.get_node("ArmL").rotation.x=-.6+strike*.33
@@ -211,7 +242,7 @@ func animate_work(i:int,kind:String)->void:
 		body.get_node("ArmL").rotation.x=-.36+strike*.25
 		body.get_node("ArmR").rotation.x=-.72+strike*.65
 
-func tick(delta:float,direct_dir:Vector2,simulation:bool,direct_speed:float=4.5)->void:
+func tick(delta:float,direct_dir:Vector2,simulation:bool,direct_speed:float=4.5,frozen:bool=false)->void:
 	elapsed+=delta
 	for i in actors.size():
 		var p:Dictionary=profiles[i]
@@ -232,7 +263,7 @@ func tick(delta:float,direct_dir:Vector2,simulation:bool,direct_speed:float=4.5)
 				targets[i]=center+Vector2(rng.randf_range(-3,3),rng.randf_range(-1.5,1.5))
 			walking=move_actor(i,targets[i]-pos,delta*1.5)
 			if not walking:targets[i]=pos
-		animate(i,walking)
+		animate(i,walking,i==controlled and direct_speed>4.5,frozen)
 
 func recruit()->bool:
 	var i:=profiles.size()

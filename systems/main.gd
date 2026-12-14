@@ -7,6 +7,7 @@ var command_row:HBoxContainer
 var map_refresh:=0.0
 var unit_signature:=[]
 var return_strategy:Button
+var build_navigation_button:Button
 var direct_attack_button:Button
 var direct_interact_button:Button
 var strategy_navigation:HBoxContainer
@@ -148,6 +149,15 @@ var height_picker: SpinBox
 var width_picker: SpinBox
 var resident_stats: Label
 var direct_mode := false
+var character_play:=false
+var build_view:=false
+var character_look_pitch:=.17
+var character_camera_scale:=1.0
+var character_index:=0
+var character_motion:=Vector3.ZERO
+var jump_height:=0.0
+var jump_velocity:=0.0
+var reticle:Label
 var direct_camera := {}
 var construction: Node3D
 var construction_panel: Control
@@ -231,7 +241,8 @@ var current_seed := 42
 var clock_label: Label
 var config := ConfigFile.new()
 var fullscreen := false
-const FIELD_BUILD="Phase 22 • v2.21"
+const Horizon=preload("res://systems/horizon_act_one.gd")
+const FIELD_BUILD="Phase 22 • v2.32"
 const FrontierFog=preload("res://systems/frontier_fog.gd")
 const FrontierHolds=preload("res://systems/frontier_holds.gd")
 var frontier_fog:RefCounted
@@ -383,7 +394,7 @@ func make_menu() -> void:
 	label(v,"STRONGHOLD",38)
 	label(v,"ARCHITECT 3D",30)
 	label(v,FIELD_BUILD,14)
-	label(v,"Establish your medieval settlement.",17)
+	label(v,"Shattered Horizon • Act I",17)
 	label(v,"World seed",16)
 	seed_input=LineEdit.new()
 	seed_input.text="42"
@@ -391,15 +402,22 @@ func make_menu() -> void:
 	v.add_child(seed_input)
 	label(v,"Difficulty",14)
 	difficulty_picker=choice(v,Gameplay.DIFFICULTIES);difficulty_picker.select(1)
+	button(v,"New game · Shattered Horizon",func():start_horizon(false))
+	button(v,"Continue Shattered Horizon",func():start_horizon(true)).disabled=not Horizon.has_checkpoint()
 	button(v,"New frontier settlement",start_from_seed)
 	button(v,"Scenarios",open_scenario_menu)
-	button(v,"Resume current settlement",resume)
+	button(v,"Resume current settlement",func():resume();enter_character_play())
 	button(v,"Saved settlements",open_saves_panel)
 	button(v,"Map editor",open_editor)
 	button(v,"Settings",open_settings)
 	button(v,"Exit game",func(): get_tree().quit())
 	status=label(v,"Offline • Native Godot",14)
 	status.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+
+func start_horizon(resume_campaign:bool)->void:
+	Horizon.resume_requested=resume_campaign
+	Horizon.selected_difficulty=clampi(difficulty_picker.selected-1,0,2)
+	get_tree().change_scene_to_file("res://scenes/shattered_horizon.tscn")
 
 func make_saves_panel()->void:
 	var overlay:=ColorRect.new()
@@ -488,7 +506,7 @@ func load_selected_slot()->void:
 	var path:=slot_path()
 	if slot_load_button.disabled:return
 	if path!=autosave_path:use_manual_slot(path)
-	load_game(path)
+	load_game(path,true)
 
 func make_hud() -> void:
 	hud=Control.new()
@@ -533,7 +551,7 @@ func make_hud() -> void:
 	column.add_child(navigation)
 	strategy_navigation=HBoxContainer.new()
 	navigation.add_child(strategy_navigation)
-	button(strategy_navigation,"Build",toggle_construction)
+	build_navigation_button=button(strategy_navigation,"Build",toggle_construction)
 	button(strategy_navigation,"People",toggle_residents)
 	button(strategy_navigation,"Economy",toggle_economy)
 	button(strategy_navigation,"Military",toggle_military)
@@ -545,7 +563,7 @@ func make_hud() -> void:
 		refresh_objectives())
 	objective_toggle.hide()
 	button(strategy_navigation,"Center camera",func(): focus=Vector3.ZERO;distance=72;yaw=0.65;update_camera())
-	return_strategy=button(navigation,"Return to strategy",end_direct)
+	return_strategy=button(navigation,"Build (B)",toggle_construction)
 	return_strategy.hide()
 	direct_attack_button=button(navigation,"Attack",attempt_direct_attack)
 	direct_attack_button.hide()
@@ -555,7 +573,11 @@ func make_hud() -> void:
 	character_hud.reparent(hud)
 	var movement:=VBoxContainer.new()
 	character_hud.add_child(movement)
-	label(movement,"Shift sprint • Right-drag to turn",14)
+	label(movement,"WASD move • Mouse look • Wheel zoom • Space jump",13)
+	label(movement,"Shift sprint • Alt cursor • Left click use",13)
+	reticle=label(ui,"+",20)
+	reticle.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	reticle.hide()
 	stamina_meter=make_stamina_meter(movement)
 	character_hud.hide()
 	var orders:=HBoxContainer.new()
@@ -588,6 +610,7 @@ func make_hud() -> void:
 
 func center_from_minimap(point:Vector2)->void:
 	if direct_mode:
+		if character_play:return
 		end_direct()
 	focus=Vector3(point.x,0,point.y)
 	update_camera()
@@ -630,7 +653,9 @@ func order_hud_soldiers(kind:String)->void:
 
 func refresh_strategy_hud(delta:float)->void:
 	strategy_navigation.visible=not direct_mode
-	return_strategy.visible=direct_mode
+	build_navigation_button.visible=not build_view
+	return_strategy.visible=direct_mode or build_view
+	return_strategy.text="Exit build (B)" if build_view else "Build (B)"
 	direct_attack_button.visible=direct_mode
 	direct_interact_button.visible=direct_mode
 	direct_interact_button.text="Interact (%s)"%OS.get_keycode_string(controls_config.key("Character","Interact"))
@@ -772,6 +797,7 @@ func save_scenario_result()->void:
 func start_selected_scenario()->void:
 	var key:String=Scenarios.CATALOG.keys()[scenario_selection.selected]
 	setup_scenario(key,scenario_difficulty.selected)
+	enter_character_play()
 
 func setup_scenario(key:String,difficulty:int)->void:
 	new_world(Scenarios.CATALOG[key].seed)
@@ -921,6 +947,10 @@ func open_settings() -> void:
 	settings_panel.show()
 
 func new_world(value: int,frontier:bool=false) -> void:
+	build_view=false
+	character_play=false
+	character_index=0
+	clear_jump()
 	frontier_fog=null
 	frontier_holds=null
 	RenderingServer.global_shader_parameter_set("frontier_fog_enabled",false)
@@ -1013,6 +1043,7 @@ func start_from_seed() -> void:
 	new_world(seed_input.text.to_int(),true)
 	if is_instance_valid(gameplay):gameplay.set_difficulty(difficulty_picker.selected)
 	resume()
+	enter_character_play()
 	feedback("Move a resident to scout the frontier. Watchtowers reveal nearby ground.",true)
 
 func feedback(message: String, success: bool) -> void:
@@ -1069,7 +1100,7 @@ func save_game(destination:String="",automatic:bool=false) -> bool:
 	if saves_overlay.visible:refresh_save_slot()
 	return true
 
-func load_game(source:String="") -> void:
+func load_game(source:String="",enter_view:bool=false) -> void:
 	if source.is_empty():source=save_path
 	var snapshot:=ConfigFile.new()
 	var recovered:=false
@@ -1116,7 +1147,9 @@ func load_game(source:String="") -> void:
 	update_camera()
 	resume()
 	clock_label.text=clock_text()
-	feedback(("Backup restored" if recovered else "Settlement loaded")+" • Seed %d • Press Space to resume"%current_seed,true)
+	if enter_view:enter_character_play()
+	var pause_key:=OS.get_keycode_string(controls_config.key(input_context(),"Pause"))
+	feedback(("Backup restored" if recovered else "Settlement loaded")+" • Seed %d • Press %s to resume"%[current_seed,pause_key],true)
 
 func read_valid(snapshot: ConfigFile,path: String) -> bool:
 	if snapshot.load(path)!=OK or snapshot.get_value("settlement","version",0) not in [1,2,3,4,5,6,7,8,9,10,11,12,13]: return false
@@ -1201,6 +1234,8 @@ func show_menu() -> void:
 	building=false
 	construction_panel.hide()
 	running=false
+	build_view=false
+	refresh_mouse_mode()
 	hud.hide()
 	settings_panel.hide()
 	menu.show()
@@ -1214,9 +1249,10 @@ func update_camera() -> void:
 		var back:=Vector3(sin(yaw),0,cos(yaw))
 		var right:=Vector3(cos(yaw),0,-sin(yaw))
 		var anchor:=a.position+Vector3.UP*1.55
-		var shoulder:=right*.64+back*(cos(DIRECT_PITCH)*DIRECT_DISTANCE)+Vector3.UP*(sin(DIRECT_PITCH)*DIRECT_DISTANCE)
+		var pitch:=character_look_pitch if character_play else DIRECT_PITCH
+		var shoulder:=(right*.64+back*(cos(pitch)*DIRECT_DISTANCE)+Vector3.UP*(sin(pitch)*DIRECT_DISTANCE))*character_camera_scale
 		camera.position=direct_camera_position(anchor,shoulder,back,right)
-		camera.look_at(anchor-back*.9+right*.3)
+		camera.look_at(camera.position-back*cos(pitch)-Vector3.UP*sin(pitch))
 		return
 	camera.fov=55.0
 	camera.far=2500 if editor_active else 1000
@@ -1234,9 +1270,9 @@ func direct_camera_position(anchor:Vector3,shoulder:Vector3,back:Vector3,right:V
 	var space:=get_world_3d().direct_space_state
 	var offsets:Array[Vector3]=[
 		shoulder,
-		-right*.64+back*2.2+Vector3.UP*1.55,
-		right*.64+back*2.2+Vector3.UP*1.55,
-		back*.65+Vector3.UP*2.4,
+		(-right*.64+back*2.2+Vector3.UP*1.55)*character_camera_scale,
+		(right*.64+back*2.2+Vector3.UP*1.55)*character_camera_scale,
+		(back*.65+Vector3.UP*2.4)*character_camera_scale,
 	]
 	var best:=anchor
 	for offset in offsets:
@@ -1246,9 +1282,131 @@ func direct_camera_position(anchor:Vector3,shoulder:Vector3,back:Vector3,right:V
 		if hit.is_empty():return desired
 		var clearance:=maxf(.14,anchor.distance_to(hit.position)-.18)
 		var position:=anchor+anchor.direction_to(desired)*clearance
-		if clearance>=1.8:return position
+		if clearance>=1.8*character_camera_scale:return position
 		if clearance>anchor.distance_to(best):best=position
 	return best
+
+func view_panel_open()->bool:
+	for panel in [settings_panel,saves_overlay,resident_panel,economy_panel,military_panel,gameplay_panel,dungeon_panel,kingdom_panel]:
+		if panel.visible:return true
+	return false
+
+func refresh_mouse_mode()->void:
+	var dungeon_active:bool=is_instance_valid(dungeons) and dungeons.active>=0
+	var capture:bool=character_play and running and not editor_active and (direct_mode or dungeon_active)
+	capture=capture and not view_panel_open() and not Input.is_physical_key_pressed(KEY_ALT)
+	capture=capture and (not dungeon_paused if dungeon_active else not paused)
+	var mode:=Input.MOUSE_MODE_CAPTURED if capture else Input.MOUSE_MODE_VISIBLE
+	if Input.mouse_mode!=mode:
+		Input.mouse_mode=mode
+		if capture:get_viewport().gui_release_focus()
+	reticle.visible=capture
+	if capture:reticle.position=get_viewport().get_visible_rect().size*.5-Vector2(6,13)
+
+func enter_character_play()->void:
+	character_play=true
+	build_view=false
+	return_to_character()
+
+func return_to_character()->void:
+	if not running:return
+	if direct_mode:return
+	for id in [character_index]+range(residents.profiles.size()):
+		if residents.profiles[id].health>0 and not residents.away.has(id):
+			resident_picker.select(id)
+			start_direct()
+			return
+
+func close_build_view()->void:
+	gameplay_panel.hide()
+	template_mode=false
+	command_move_pending=false
+	rally_pending=false
+	dragging_units=false
+	selection_box.hide()
+	site_idx=-1
+	build_view=false
+	if character_play:return_to_character()
+	refresh_mouse_mode()
+
+func clear_jump()->void:
+	jump_height=0.0
+	jump_velocity=0.0
+
+func begin_jump()->void:
+	if jump_height<=0.0 and jump_velocity<=0.0:
+		jump_velocity=4.6
+
+func update_jump(delta:float)->void:
+	if jump_height<=0.0 and jump_velocity<=0.0:return
+	jump_height+=jump_velocity*delta-.5*13.5*delta*delta
+	jump_velocity-=13.5*delta
+	if jump_height<=0.0:clear_jump()
+
+func use_point(screen:Vector2)->Vector2:
+	return get_viewport().get_visible_rect().size*.5 if Input.mouse_mode==Input.MOUSE_MODE_CAPTURED else screen
+
+func aimed_distance(screen:Vector2,point:Vector3,radius:float,obstruction:float=INF)->float:
+	var origin:=camera.project_ray_origin(screen)
+	var ray:=camera.project_ray_normal(screen)
+	var offset:=point-origin
+	var forward:=offset.dot(ray)
+	if forward<0.0 or forward-radius>obstruction:return INF
+	var lateral:=origin+ray*forward
+	return forward if lateral.distance_to(point)<=radius else INF
+
+func click_character_target(screen:Vector2)->void:
+	var point:=use_point(screen)
+	var origin:=camera.project_ray_origin(point)
+	var dir:=camera.project_ray_normal(point)
+	var intersection:=get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(origin,origin+dir*70.0))
+	var obstruction:=INF if intersection.is_empty() else origin.distance_to(intersection.position)
+	var actor:Node3D=residents.actors[residents.controlled]
+	var actor_pos:=Vector2(actor.position.x,actor.position.z)
+	var best:=INF
+	var kind:=""
+	var target:=-1
+	for i in gameplay.sites.size():
+		var site:Dictionary=gameplay.sites[i]
+		if not frontier_known(site.pos):continue
+		var visual:Node3D=gameplay.visuals[i]
+		var radius:=1.7 if Gameplay.RESOURCES.has(site.kind) else 2.5
+		var t:=aimed_distance(point,visual.position+Vector3.UP*radius*.6,radius,obstruction)
+		if not intersection.is_empty() and not str(site.get("native","")).is_empty():
+			var surface:Vector3=intersection.position
+			if gameplay.target_distance(site,Vector2(surface.x,surface.z))<=.3 and surface.y>world.height(surface.x,surface.z)+.3:
+				t=minf(t,obstruction)
+		if t<best:best=t;kind="site";target=i
+	for i in dungeons.entrances.size():
+		var pos:Vector2=dungeons.entrances[i]
+		if not frontier_known(pos):continue
+		var t:=aimed_distance(point,Vector3(pos.x,world.height(pos.x,pos.y)+1.4,pos.y),1.55,obstruction)
+		if t<best:best=t;kind="dungeon";target=i
+	for i in residents.actors.size():
+		if i==residents.controlled or residents.profiles[i].health<=0 or residents.away.has(i):continue
+		var other:Node3D=residents.actors[i]
+		var t:=aimed_distance(point,other.position+Vector3.UP,.70,obstruction)
+		if t<best:best=t;kind="person";target=i
+	match kind:
+		"site":
+			if gameplay.target_distance(gameplay.sites[target],actor_pos)<=6.0:open_site(target)
+			else:feedback("Move closer to interact with this site.",false)
+		"dungeon":
+			if actor_pos.distance_to(dungeons.entrances[target])<=6.0:inspect_dungeon(target)
+			else:feedback("Move closer to the dungeon entrance.",false)
+		"person":
+			var other:Node3D=residents.actors[target]
+			if other.position.distance_to(actor.position)<=6.0:
+				resident_picker.select(target)
+				show_resident()
+				resident_panel.show()
+			else:feedback("Move closer to this resident.",false)
+
+func inspect_dungeon(index:int)->void:
+	dungeons.discover(index)
+	open_dungeon_panel()
+	dungeon_choice.select(index)
+	refresh_dungeon_panel()
 
 func _unhandled_input(event: InputEvent) -> void:
 	if scenario_menu.visible:
@@ -1274,6 +1432,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if is_instance_valid(dungeons) and dungeons.active>=0:
 		dungeon_input(event);return
+	if event is InputEventMouseMotion and direct_mode and character_play:
+		if Input.mouse_mode==Input.MOUSE_MODE_CAPTURED:
+			yaw-=event.relative.x*mouse_sensitivity*.42
+			character_look_pitch=clampf(character_look_pitch+event.relative.y*mouse_sensitivity*.35,-.30,.62)
+			update_camera()
+		return
 	if event is InputEventMouseMotion and (Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE) or (direct_mode and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT))):
 		if (running or editor_active) and not kingdom_panel.visible:
 			yaw-=event.relative.x*mouse_sensitivity
@@ -1292,7 +1456,13 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_ESCAPE:
 		if settings_panel.visible: settings_panel.hide(); menu.show()
 		elif running:
-			if template_mode or rally_pending or dragging_units or command_move_pending:
+			if build_view:
+				close_build_view()
+			elif character_play and direct_mode:
+				if view_panel_open():
+					for panel in [gameplay_panel,military_panel,resident_panel,economy_panel,dungeon_panel]:panel.hide()
+				else:show_menu()
+			elif template_mode or rally_pending or dragging_units or command_move_pending:
 				template_mode=false;rally_pending=false;dragging_units=false;command_move_pending=false;rally_site=-1;selection_box.hide();feedback("Action cancelled.",true)
 			elif direct_mode:end_direct()
 			elif gameplay_panel.visible or military_panel.visible or resident_panel.visible or economy_panel.visible or dungeon_panel.visible or construction_panel.visible:
@@ -1301,7 +1471,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			elif is_instance_valid(gameplay) and not gameplay.selected_ids.is_empty():gameplay.selected_ids.clear()
 			else:show_menu()
 			return
-		else: resume()
+		else: resume();enter_character_play()
 	if not running: return
 	if event is InputEventKey and event.pressed and not event.echo:
 		if not direct_mode and is_instance_valid(gameplay) and event.keycode>=KEY_1 and event.keycode<=KEY_9:
@@ -1320,6 +1490,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		if key_event(event,"Kingdom"):open_kingdom();return
 		if key_event(event,"Dungeons"):open_dungeon_panel();return
 		if key_event(event,"Military"): toggle_military(); return
+		if direct_mode and character_play and key_event(event,"Jump"):
+			if not paused and not view_panel_open():begin_jump()
+			return
 		if key_event(event,"Attack") and direct_mode:
 			attempt_direct_attack()
 			return
@@ -1329,14 +1502,24 @@ func _unhandled_input(event: InputEvent) -> void:
 		if key_event(event,"Economy"): toggle_economy(); return
 		if key_event(event,"People"): toggle_residents(); return
 		if key_event(event,"Direct control"):
-			if direct_mode: end_direct()
+			if direct_mode and character_play:start_direct()
+			elif direct_mode: end_direct()
+			elif build_view:close_build_view()
 			else: start_direct()
 			return
 	if event is InputEventKey and event.pressed and not event.echo and key_event(event,"Build"):
 		toggle_construction()
 		return
 	if direct_mode and event is InputEventMouseButton:
-		if event.pressed and event.button_index==MOUSE_BUTTON_LEFT:
+		if event.pressed and event.button_index in [MOUSE_BUTTON_WHEEL_UP,MOUSE_BUTTON_WHEEL_DOWN]:
+			if not view_panel_open():
+				character_camera_scale=Controls.character_zoom(character_camera_scale,event.button_index)
+				update_camera()
+			return
+		if event.pressed and character_play:
+			if event.button_index==MOUSE_BUTTON_LEFT:click_character_target(event.position)
+			elif event.button_index==MOUSE_BUTTON_RIGHT:attempt_direct_attack()
+		elif event.pressed and event.button_index==MOUSE_BUTTON_LEFT:
 			attempt_direct_attack()
 		return
 	if template_mode and event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_RIGHT:
@@ -1419,6 +1602,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				feedback("Select a resident, then press %s to take control and attack."%direct_key,false)
 
 func _process(delta: float) -> void:
+	if character_play:refresh_mouse_mode()
 	if running and not paused and not saves_overlay.visible:
 		fps_sample_elapsed+=delta
 		if fps_sample_elapsed>=2.0:
@@ -1438,13 +1622,30 @@ func _process(delta: float) -> void:
 	if held("Right"): dir.x+=1
 	if not kingdom_panel.visible and not typing and held("Rotate left"): yaw+=delta
 	if not kingdom_panel.visible and not typing and held("Rotate right"): yaw-=delta
-	if typing or kingdom_panel.visible: dir=Vector3.ZERO
+	if typing or kingdom_panel.visible or (character_play and direct_mode and view_panel_open()):dir=Vector3.ZERO
 	if not direct_mode: focus+=dir.normalized().rotated(Vector3.UP,0.0 if (editor_active and top_view) or strategy_top else yaw)*delta*distance*0.6
 	if running and is_instance_valid(residents):
 		var move:=dir.rotated(Vector3.UP,yaw) if direct_mode and not paused else Vector3.ZERO
 		var sprinting:=update_sprint(delta,move.length_squared()>0.001,Input.is_physical_key_pressed(KEY_SHIFT)) if not paused else false
 		if is_instance_valid(gameplay):residents.physical_jobs=gameplay.jobs.duplicate();residents.physical_jobs.merge(gameplay.move_orders)
-		residents.tick(delta,Vector2(move.x,move.z),not paused,7.0 if sprinting else 4.5)
+		if direct_mode and character_play:
+			var actor:Node3D=residents.actors[residents.controlled]
+			actor.position.y=world.height(actor.position.x,actor.position.z)
+		var movement_speed:=7.0 if sprinting else 4.5
+		if direct_mode and character_play:
+			if paused or view_panel_open():character_motion=Vector3.ZERO
+			else:
+				var target:=move.normalized()*movement_speed
+				character_motion=character_motion.move_toward(target,(30.0 if target.is_zero_approx() else 24.0)*delta)
+			move=character_motion if character_motion.length_squared()>.01 else Vector3.ZERO
+			movement_speed=move.length()
+		residents.tick(delta,Vector2(move.x,move.z),not paused,movement_speed,paused)
+		if direct_mode and character_play:
+			if not paused:update_jump(delta)
+			var actor:Node3D=residents.actors[residents.controlled]
+			actor.position.y+=jump_height
+			var body:=actor.get_node_or_null("Body")
+			if body!=null and body.has_method("jump_pose"):body.jump_pose(jump_height>0.0)
 		if resident_panel.visible: refresh_resident_stats()
 	var limit: float = editor_world.map_size/2.0 if editor_active else float(custom_map.get("size",256))/2.0
 	focus.x=clampf(focus.x,-limit,limit)
@@ -1471,7 +1672,9 @@ func _process(delta: float) -> void:
 			if was_active and scenario.id=="guided" and scenario.result=="won" and gameplay.difficulty>0:
 				military.auto_raids=true
 				military.next_raid=military.raid_interval
-		if direct_mode and residents.profiles[residents.controlled].health<=0:end_direct()
+		if direct_mode and residents.profiles[residents.controlled].health<=0:
+			end_direct()
+			if character_play:return_to_character()
 	update_frontier(delta)
 	refresh_strategy_hud(delta)
 	refresh_objectives()
@@ -1810,6 +2013,7 @@ func play_editor() -> void:
 	new_world(str(data.seed).to_int())
 	install_custom_map(data)
 	resume()
+	enter_character_play()
 	feedback("Custom map preview • Save settlement to keep it",true)
 
 func map_test() -> void:
@@ -1882,7 +2086,9 @@ func make_construction() -> void:
 func toggle_construction() -> void:
 	if not running:return
 	if is_instance_valid(gameplay):
-		open_templates();return
+		if build_view:close_build_view()
+		else:open_templates()
+		return
 	military_panel.hide();rally_pending=false
 	if direct_mode: end_direct()
 	economy_panel.hide()
@@ -1984,6 +2190,8 @@ func show_resident()->void:
 	var p:Dictionary=residents.profiles[resident_picker.selected]
 	resident_name.text=p.name
 	role_picker.select(Residents.ROLES.find(p.role));outfit_picker.select(Residents.OUTFITS.find(p.outfit));hair_picker.select(Residents.HAIR.find(p.hair));color_picker.select(Residents.COLORS.find(p.color));skin_picker.select(p.skin)
+	var studio_appearance:bool=residents.actors[resident_picker.selected].has_node("Body/Rig")
+	for picker in [hair_picker,color_picker,skin_picker]:picker.disabled=studio_appearance
 	height_picker.value=p.height;width_picker.value=p.width
 	personality_picker.select(Residents.PERSONALITIES.find(p.personality))
 	job_picker.select(["Automatic","Hold","Patrol","Rest","Work"].find(p.job))
@@ -1994,6 +2202,7 @@ func refresh_resident_stats()->void:
 	var p:Dictionary=residents.profiles[resident_picker.selected]
 	resident_stats.text="Health %.0f • Energy %.0f
 Food %.0f • Morale %.0f"%[p.health,p.energy,p.hunger,p.morale]
+	if residents.actors[resident_picker.selected].has_node("Body/Rig"):resident_stats.text+="\nAppearance from Character Studio"
 
 func apply_resident()->void:
 	var i:=resident_picker.selected
@@ -2017,7 +2226,7 @@ func toggle_residents()->void:
 	if not running:return
 	gameplay_panel.hide();template_mode=false
 	military_panel.hide();rally_pending=false
-	if direct_mode:end_direct()
+	if direct_mode and not character_play:end_direct()
 	economy_panel.hide()
 	building=false;construction_panel.hide()
 	resident_panel.visible=not resident_panel.visible
@@ -2029,14 +2238,14 @@ func attempt_direct_attack()->void:
 	if paused:
 		feedback("Game paused. Resume to attack.",false)
 		return
-	var result:String=military.direct_attack()
+	var result:String=military.direct_attack(character_play)
 	feedback(result,result=="Attack landed.")
 
 func attempt_dungeon_attack()->void:
 	if dungeon_paused:
 		dungeons.status="Expedition paused. Resume to attack."
 	else:
-		dungeons.attack()
+		dungeons.attack(character_play)
 
 func make_stamina_meter(parent:Control)->ProgressBar:
 	var meter:=ProgressBar.new()
@@ -2079,31 +2288,50 @@ func interact_direct()->void:
 			nearest=i
 			distance_to_site=site_distance
 	if nearest>=0:
-		var position:=actor.position
-		end_direct()
-		focus=position
-		update_camera()
+		if not character_play:
+			var position:=actor.position
+			end_direct()
+			focus=position
+			update_camera()
 		open_site(nearest)
 	else:
 		feedback("Move closer to a building, deposit, or dungeon entrance to interact.",false)
 
 func start_direct()->void:
-	if not running or direct_mode:return
+	if not running:return
 	var i:=maxi(0,resident_picker.selected)
 	if residents.away.has(i):feedback("This resident is on expedition.",false);return
 	if residents.profiles[i].health<=0:feedback("This resident has fallen.",false);return
+	if direct_mode:
+		if not character_play:return
+		if residents.controlled==i:
+			resident_panel.hide()
+			return
+		end_direct()
+	build_view=false
 	military_panel.hide();rally_pending=false
 	direct_camera={"focus":focus,"yaw":yaw,"distance":distance}
 	residents.controlled=i;direct_mode=true
+	character_index=i
+	character_motion=Vector3.ZERO
+	clear_jump()
+	character_look_pitch=.17
 	yaw=residents.actors[i].rotation.y
 	gameplay_panel.hide();template_mode=false;command_move_pending=false
 	economy_panel.hide();resident_panel.hide();building=false;construction_panel.hide()
 	feedback("Direct control: "+residents.profiles[i].name+" • Hold Shift to sprint",true)
 	update_camera()
+	if character_play:refresh_mouse_mode()
 
 func end_direct()->void:
 	direct_mode=false
-	if is_instance_valid(residents):residents.controlled=-1
+	if is_instance_valid(residents) and residents.controlled>=0:
+		var actor:Node3D=residents.actors[residents.controlled]
+		actor.position.y=world.height(actor.position.x,actor.position.z)
+		var body:=actor.get_node_or_null("Body")
+		if body!=null and body.has_method("jump_pose"):body.jump_pose(false)
+		residents.controlled=-1
+	clear_jump()
 	focus=direct_camera.get("focus",focus);yaw=direct_camera.get("yaw",yaw);distance=direct_camera.get("distance",distance)
 	update_camera()
 
@@ -2172,7 +2400,7 @@ func toggle_economy()->void:
 	if not running:return
 	gameplay_panel.hide();template_mode=false
 	military_panel.hide();rally_pending=false
-	if direct_mode:end_direct()
+	if direct_mode and not character_play:end_direct()
 	building=false;construction_panel.hide();resident_panel.hide()
 	economy_panel.visible=not economy_panel.visible
 	if economy_panel.visible:
@@ -2347,7 +2575,7 @@ func toggle_military()->void:
 	dungeon_panel.hide()
 	if not running:return
 	gameplay_panel.hide();template_mode=false
-	if direct_mode:end_direct()
+	if direct_mode and not character_play:end_direct()
 	economy_panel.hide();resident_panel.hide();construction_panel.hide();building=false;rally_pending=false
 	military_panel.visible=not military_panel.visible
 	if military_panel.visible:
@@ -2500,12 +2728,20 @@ func make_gameplay()->void:
 		var err:String=gameplay.queue_training(site_idx,site_troop.get_item_text(site_troop.selected),int(site_count.value))
 		gameplay_notice.text="Training queued." if err.is_empty() else err)
 	gameplay_notice=label(v,"",14);gameplay_notice.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
-	button(v,"Close",func():gameplay_panel.hide();template_mode=false;site_idx=-1)
+	button(v,"Close",func():
+		if build_view:close_build_view()
+		else:gameplay_panel.hide();template_mode=false;site_idx=-1)
 	gameplay_panel.hide()
 
 func open_templates()->void:
 	dungeon_panel.hide()
-	if direct_mode:end_direct()
+	if direct_mode:
+		var actor_position:Vector3=residents.actors[residents.controlled].position
+		end_direct()
+		if character_play:
+			build_view=true
+			focus=actor_position
+			update_camera()
 	military_panel.hide();resident_panel.hide();economy_panel.hide();construction_panel.hide();building=false;rally_pending=false
 	gameplay_panel.show();site_idx=-1;template_mode=false
 	gameplay_title.text="BUILD TEMPLATES"
@@ -2900,14 +3136,15 @@ func make_dungeons()->void:
 		dungeon_pause_before_retreat=dungeon_paused
 		dungeon_paused=true
 		retreat.popup_centered())
-	label(dh,"Stamina • Hold Shift to sprint",13)
+	label(dh,"WASD move • Mouse look • Wheel zoom • Space jump • Shift sprint",13)
+	label(dh,"Left click loot • Right click attack • P pause",13)
 	dungeon_stamina_meter=make_stamina_meter(dh)
 	dungeon_hud.hide()
 
 func open_dungeon_panel()->void:
 	kingdom_panel.hide()
 	if not is_instance_valid(dungeons) or not running:return
-	if direct_mode:end_direct()
+	if direct_mode and not character_play:end_direct()
 	gameplay_panel.hide();military_panel.hide();resident_panel.hide();economy_panel.hide();construction_panel.hide();building=false;template_mode=false
 	dungeon_panel.show()
 	if scenario!=null and scenario.id=="dungeon" and scenario.result=="active":
@@ -2934,7 +3171,9 @@ func enter_dungeon()->void:
 	for row in dungeon_party.get_selected_items():ids.append(dungeon_party.get_item_metadata(row))
 	var err:String=dungeons.begin(dungeon_choice.selected,ids)
 	if not err.is_empty():dungeon_info.text=err;return
-	dungeon_parked={"focus":focus,"yaw":yaw,"distance":distance,"paused":paused,"top":strategy_top}
+	dungeon_parked={"focus":focus,"yaw":yaw,"turn_pitch":character_look_pitch,"distance":distance,"paused":paused,"top":strategy_top}
+	clear_jump()
+	character_look_pitch=.17
 	RenderingServer.global_shader_parameter_set("frontier_fog_enabled",false)
 	dungeon_yaw=0;dungeon_paused=false
 	sprint_stamina=100.0
@@ -2949,16 +3188,59 @@ func enter_dungeon()->void:
 	process_dungeon(0)
 
 func dungeon_input(event:InputEvent)->void:
-	if event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_LEFT:
-		attempt_dungeon_attack()
-	if event is InputEventMouseMotion and Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE):
-		dungeon_yaw-=event.relative.x*mouse_sensitivity
+	if event is InputEventMouseButton and event.pressed:
+		if character_play and not dungeon_paused and event.button_index in [MOUSE_BUTTON_WHEEL_UP,MOUSE_BUTTON_WHEEL_DOWN]:
+			character_camera_scale=Controls.character_zoom(character_camera_scale,event.button_index)
+		elif event.button_index==MOUSE_BUTTON_RIGHT and character_play:attempt_dungeon_attack()
+		elif event.button_index==MOUSE_BUTTON_LEFT:
+			if character_play and not dungeon_paused:click_dungeon_target(event.position)
+			elif not character_play:attempt_dungeon_attack()
+	if event is InputEventMouseMotion:
+		if character_play and Input.mouse_mode==Input.MOUSE_MODE_CAPTURED:
+			dungeon_yaw-=event.relative.x*mouse_sensitivity*.42
+			character_look_pitch=clampf(character_look_pitch+event.relative.y*mouse_sensitivity*.35,-.30,.62)
+		elif not character_play and Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE):dungeon_yaw-=event.relative.x*mouse_sensitivity
 	if event is InputEventKey and event.pressed and not event.echo:
 		if key_event(event,"Attack"):attempt_dungeon_attack()
 		elif key_event(event,"Interact") and not dungeon_paused:dungeons.status=dungeons.interact()
-		elif key_event(event,"View"):dungeons.switch_leader()
+		elif key_event(event,"Jump") and character_play and not dungeon_paused:begin_jump()
+		elif key_event(event,"View"):
+			dungeons.members[dungeons.leader].position.y=0.0
+			clear_jump()
+			dungeons.switch_leader()
 		elif key_event(event,"Pause") or event.keycode==KEY_ESCAPE:dungeon_paused=not dungeon_paused
 		elif event.keycode==KEY_F5:dungeons.status="Return to settlement before saving."
+
+func click_dungeon_target(screen:Vector2)->void:
+	var point:=use_point(screen)
+	var exit:Vector2=dungeons.point(dungeons.rooms[0])
+	var best:=aimed_distance(point,Vector3(exit.x,.8,exit.y),1.25)
+	var room:=-1 if is_finite(best) else -2
+	for i in range(1,dungeons.rooms.size()):
+		var chest:Node3D=dungeons.chamber.get_node_or_null("Chest%d"%i)
+		if chest==null or chest.is_queued_for_deletion():continue
+		var distance:=aimed_distance(point,chest.global_position+Vector3.UP*.3,.78)
+		if distance<best:best=distance;room=i
+	if room!=-2:dungeons.status=dungeons.interact(room)
+
+func update_dungeon_camera(actor:Node3D)->void:
+	if not character_play:
+		camera.projection=Camera3D.PROJECTION_PERSPECTIVE
+		camera.position=actor.position+Vector3(sin(dungeon_yaw)*8,11,cos(dungeon_yaw)*8)
+		camera.look_at(actor.position+Vector3.UP)
+		return
+	actor.rotation.y=dungeon_yaw
+	var back:=Vector3(sin(dungeon_yaw),0,cos(dungeon_yaw))
+	var right:=Vector3(cos(dungeon_yaw),0,-sin(dungeon_yaw))
+	var anchor:=actor.global_position+Vector3.UP*1.45
+	var offset:=(right*.51+back*2.8*cos(character_look_pitch)+Vector3.UP*2.8*sin(character_look_pitch))*character_camera_scale
+	var clearance:=1.0
+	while clearance>.12 and not dungeons.sight(anchor,anchor+offset*clearance):
+		clearance-=.10
+	camera.projection=Camera3D.PROJECTION_PERSPECTIVE
+	camera.fov=66.0
+	camera.position=anchor+offset*clearance
+	camera.look_at(camera.position-back*cos(character_look_pitch)-Vector3.UP*sin(character_look_pitch))
 
 func process_dungeon(delta:float)->void:
 	var dir:=Vector2.ZERO
@@ -2969,13 +3251,26 @@ func process_dungeon(delta:float)->void:
 	if held("Rotate left"):dungeon_yaw+=delta
 	if held("Rotate right"):dungeon_yaw-=delta
 	if not dungeon_paused:
+		if character_play:dungeons.members[dungeons.leader].position.y=0.0
 		var sprinting:=update_sprint(delta,dir.length_squared()>0.001,Input.is_physical_key_pressed(KEY_SHIFT))
+		var old_leader:int=dungeons.leader
 		dungeons.tick(delta,dir.rotated(-dungeon_yaw),6.0 if sprinting else 4.0)
+		if character_play:
+			if old_leader!=dungeons.leader:clear_jump()
+			update_jump(delta)
+			var actor:Node3D=dungeons.members[dungeons.leader]
+			actor.position.y=jump_height
+			var body:=actor.get_node_or_null("Body")
+			if body!=null and body.has_method("jump_pose"):body.jump_pose(jump_height>0.0)
+	else:
+		for member in dungeons.members:
+			var visual:Node3D=member.get_node_or_null("Body")
+			if visual!=null and visual.has_method("play_motion"):
+				visual.play_motion(false,false,true)
 	dungeon_stamina_meter.value=sprint_stamina
 	if dungeons.exit_requested:
 		leave_dungeon(dungeons.party.any(func(i):return residents.profiles[i].health>0));return
-	var p:Vector3=dungeons.leader_world()
-	camera.projection=Camera3D.PROJECTION_PERSPECTIVE;camera.position=p+Vector3(sin(dungeon_yaw)*8,11,cos(dungeon_yaw)*8);camera.look_at(p+Vector3.UP)
+	update_dungeon_camera(dungeons.members[dungeons.leader])
 	var profile:Dictionary=residents.profiles[dungeons.party[dungeons.leader]]
 	dungeon_status.text="%s • %s • %.0f HP • Loot: %s\n%s%s"%[Dungeons.TIERS[dungeons.active],profile.name,profile.health,str(dungeons.pending),dungeons.status," • PAUSED" if dungeon_paused else ""]
 
@@ -2995,7 +3290,10 @@ func leave_dungeon(bank:bool)->void:
 	for s in gameplay.sites:
 		if not str(s.native).is_empty():gameplay.set_native_state(s)
 	focus=dungeon_parked.get("focus",Vector3.ZERO);yaw=dungeon_parked.get("yaw",.65);distance=dungeon_parked.get("distance",72.0);paused=dungeon_parked.get("paused",false);strategy_top=dungeon_parked.get("top",false)
+	character_look_pitch=dungeon_parked.get("turn_pitch",.17)
+	clear_jump()
 	dungeon_hud.hide();hud.show();update_camera();refresh_resident_picker();feedback(report,true)
+	if character_play and not direct_mode:return_to_character()
 	RenderingServer.global_shader_parameter_set("frontier_fog_enabled",frontier_fog!=null)
 	update_frontier(0.0,true)
 
@@ -3131,7 +3429,7 @@ func draw_kingdom()->void:
 
 func open_kingdom()->void:
 	if not running or kingdom==null:return
-	if direct_mode:end_direct()
+	if direct_mode and not character_play:end_direct()
 	dungeon_panel.hide();gameplay_panel.hide();military_panel.hide();resident_panel.hide();economy_panel.hide();construction_panel.hide()
 	building=false;template_mode=false;dragging_units=false;selection_box.hide();rally_pending=false
 	kingdom_panel.show()
@@ -3715,7 +4013,7 @@ func field_build_test()->void:
 	assert(graphics_picker.selected==2 and shadows_check.button_pressed)
 	setup_scenario("siege",1)
 	var report:=diagnostic_text()
-	assert(report.contains("Phase 22 • v2.21") and report.contains("Hold the Keep") and report.contains("Seed: 42"))
+	assert(report.contains(FIELD_BUILD) and report.contains("Hold the Keep") and report.contains("Seed: 42"))
 	assert(report.contains("Shadows: On | Surface detail: On"))
 	start_direct()
 	for i in 4:await get_tree().process_frame
@@ -3726,10 +4024,15 @@ func field_build_test()->void:
 	var position_before:=camera.position
 	var wheel:=InputEventMouseButton.new()
 	wheel.pressed=true
-	for direction in [MOUSE_BUTTON_WHEEL_UP,MOUSE_BUTTON_WHEEL_DOWN]:
-		wheel.button_index=direction
+	wheel.button_index=MOUSE_BUTTON_WHEEL_UP
+	for tick in 8:
 		_unhandled_input(wheel)
-		assert(camera.position.is_equal_approx(position_before))
+	assert(is_equal_approx(character_camera_scale,0.5))
+	wheel.button_index=MOUSE_BUTTON_WHEEL_DOWN
+	for tick in 8:
+		_unhandled_input(wheel)
+	assert(is_equal_approx(character_camera_scale,1.0))
+	assert(camera.position.is_equal_approx(position_before))
 	var tab:=InputEventKey.new()
 	tab.pressed=true
 	tab.physical_keycode=KEY_TAB

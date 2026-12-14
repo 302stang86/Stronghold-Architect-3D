@@ -1,0 +1,17 @@
+[remap]
+
+importer="font_data_bmfont"
+type="FontFile"
+uid="uid://cixtmqo5oyyfm"
+path="res://.godot/imported/campaign_hud.fnt-632588b0746b81cc548fe68c6e434073.fontdata"
+
+[deps]
+
+source_file="res://assets/ui/campaign_hud.fnt"
+dest_files=["res://.godot/imported/campaign_hud.fnt-632588b0746b81cc548fe68c6e434073.fontdata"]
+
+[params]
+
+fallbacks=[]
+compress=true
+scaling_mode=2

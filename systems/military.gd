@@ -234,7 +234,7 @@ func strike(i:int,target:int)->bool:
 		if enemies.is_empty():message="Raid repelled.";economy.produce("gold",15)
 	return true
 
-func direct_attack()->String:
+func direct_attack(facing_only:bool=false)->String:
 	var i:int=residents.controlled
 	if i<0:
 		return "Enter direct control first."
@@ -244,6 +244,16 @@ func direct_attack()->String:
 	var role:String=residents.profiles[i].role
 	var reach:float=RANGE.get(role,2.0)
 	var target:=nearest_visible_enemy(actor,reach)
+	if facing_only:
+		target=-1
+		var closest:=reach
+		for j in actors.size():
+			var enemy:=actors[j]
+			var direction:=position2(enemy)-position2(actor)
+			var forward:=Vector2(-actor.basis.z.x,-actor.basis.z.z)
+			if direction.length()<=closest and forward.dot(direction.normalized())>=.30 and clear_shot(actor,enemy):
+				target=j
+				closest=direction.length()
 	var obstructed:=target<0 and nearest_enemy(position2(actor),reach)>=0
 	residents.show_attack(actor)
 	if strike(i,target):

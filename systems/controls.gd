@@ -2,11 +2,17 @@ extends RefCounted
 # Each context has independent bindings; shared actions retain the same defaults.
 const DEFAULTS = {
 	"Strategy":{"Forward":KEY_W,"Back":KEY_S,"Left":KEY_A,"Right":KEY_D,"Rotate left":KEY_Q,"Rotate right":KEY_E,"View":KEY_TAB,"Build":KEY_B,"People":KEY_N,"Economy":KEY_M,"Military":KEY_K,"Dungeons":KEY_J,"Kingdom":KEY_L,"Direct control":KEY_C,"Rotate blueprint":KEY_R,"Center":KEY_HOME,"Pause":KEY_SPACE,"Save":KEY_F5,"Speed 1":KEY_F1,"Speed 2":KEY_F2,"Speed 3":KEY_F3,"Hold":KEY_H},
-	"Character":{"Forward":KEY_W,"Back":KEY_S,"Left":KEY_A,"Right":KEY_D,"Rotate left":KEY_Q,"Rotate right":KEY_R,"Direct control":KEY_C,"Attack":KEY_F,"Interact":KEY_E,"Pause":KEY_SPACE,"Save":KEY_F5},
-	"Dungeon":{"Forward":KEY_W,"Back":KEY_S,"Left":KEY_A,"Right":KEY_D,"Rotate left":KEY_Q,"Rotate right":KEY_R,"Attack":KEY_F,"Interact":KEY_E,"View":KEY_TAB,"Pause":KEY_SPACE},
+	"Character":{"Forward":KEY_W,"Back":KEY_S,"Left":KEY_A,"Right":KEY_D,"Rotate left":KEY_Q,"Rotate right":KEY_R,"Direct control":KEY_C,"Attack":KEY_F,"Interact":KEY_E,"Jump":KEY_SPACE,"Pause":KEY_P,"Build":KEY_B,"People":KEY_N,"Economy":KEY_M,"Military":KEY_K,"Dungeons":KEY_J,"Kingdom":KEY_L,"Save":KEY_F5},
+	"Dungeon":{"Forward":KEY_W,"Back":KEY_S,"Left":KEY_A,"Right":KEY_D,"Rotate left":KEY_Q,"Rotate right":KEY_R,"Attack":KEY_F,"Interact":KEY_E,"View":KEY_TAB,"Jump":KEY_SPACE,"Pause":KEY_P},
 	"Editor":{"Forward":KEY_W,"Back":KEY_S,"Left":KEY_A,"Right":KEY_D,"Rotate left":KEY_Q,"Rotate right":KEY_E,"View":KEY_TAB,"Delete":KEY_DELETE}
 }
 var bindings:Dictionary=DEFAULTS.duplicate(true)
+static func character_zoom(current_scale: float, wheel_button: MouseButton) -> float:
+	match wheel_button:
+		MOUSE_BUTTON_WHEEL_UP: return maxf(0.5, current_scale - 0.1)
+		MOUSE_BUTTON_WHEEL_DOWN: return minf(1.0, current_scale + 0.1)
+	return current_scale
+
 func key(mode:String,action:String)->int:
 	return bindings.get(mode,{}).get(action,0)
 func change(mode:String,action:String,new_key:int)->String:
@@ -23,6 +29,8 @@ func load_config(config:ConfigFile)->void:
 		var candidate:Variant=saved.get(mode,{})
 		if not candidate is Dictionary:continue
 		candidate=candidate.duplicate()
+		if mode in ["Character","Dungeon"] and not candidate.has("Jump") and candidate.get("Pause")==KEY_SPACE:
+			candidate.erase("Pause")
 		# The original character rotation used E. Free E for interaction when
 		# upgrading a default configuration, while keeping genuinely custom keys.
 		if mode=="Character" and not candidate.has("Interact") and candidate.get("Rotate right")==KEY_E and KEY_R not in candidate.values():

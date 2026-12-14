@@ -178,7 +178,7 @@ func follow(a:Node3D,target:Vector2,dt:float)->void:
 		var center:=point(from)
 		if p.distance_to(center)>.05:move_on_floor(a,p.direction_to(center),minf(dt*2.8,p.distance_to(center)))
 
-func attack()->bool:
+func attack(facing_only:bool=false)->bool:
 	if active<0 or not living_member(leader):
 		return false
 	if attack_cd>0:
@@ -189,7 +189,8 @@ func attack()->bool:
 	var target:Node3D=null;var best:=reach
 	for f in foes:
 		var dist:=a.position.distance_to(f.position)
-		if dist<=best and sight(a.position,f.position):target=f;best=dist
+		var facing:=(-a.basis.z).dot((f.position-a.position).normalized())
+		if dist<=best and (not facing_only or facing>=.30) and sight(a.position,f.position):target=f;best=dist
 	residents.show_attack(a)
 	attack_cd=.7
 	if target==null:
@@ -235,11 +236,16 @@ func tick(delta:float,dir:Vector2,leader_speed:float=4.0)->void:
 	if not living_member(leader):status="Party defeated. Loot lost.";exit_requested=true;return
 	attack_cd=maxf(0,attack_cd-delta)
 	for i in assist_cd:assist_cd[i]=maxf(0,assist_cd[i]-delta)
-	if dir.length_squared()>.001:move_on_floor(members[leader],dir,minf(delta*leader_speed,0.8))
+	var leader_moved:=dir.length_squared()>.001 and move_on_floor(members[leader],dir,minf(delta*leader_speed,0.8))
 	var lp:=Vector2(members[leader].position.x,members[leader].position.z)
 	for i in members.size():
 		if not living_member(i):members[i].hide();continue
+		var start:=members[i].position
 		if i!=leader:follow(members[i],lp+Vector2(float(i%2)*.7,float(i/2)*.7),delta)
+		var visual:=members[i].get_node_or_null("Body") as Node3D
+		if visual!=null and visual.has_method("play_motion"):
+			var moved:=leader_moved if i==leader else not start.is_equal_approx(members[i].position)
+			visual.play_motion(moved,i==leader and leader_speed>4.0)
 	for f in foes.duplicate():
 		var target:=-1;var closest:=INF
 		for i in members.size():
@@ -265,15 +271,18 @@ func tick(delta:float,dir:Vector2,leader_speed:float=4.0)->void:
 				damage_foe(f,9.0+float(residents.profiles[party[i]].get("weapon_bonus",0)));assist_cd[i]=1.0
 				if f not in foes:break
 
-func interact()->String:
+func interact(room:int=-2)->String:
 	if active<0:return ""
 	var a:=members[leader]
 	var exit_pos:=point(rooms[0])
-	if Vector2(a.position.x,a.position.z).distance_to(exit_pos)<2.2:exit_requested=true;return "Returning to settlement."
+	if room in [-2,-1] and Vector2(a.position.x,a.position.z).distance_to(exit_pos)<2.2:
+		exit_requested=true
+		return "Returning to settlement."
 	for i in range(1,rooms.size()):
-		if i in records[active].opened:continue
+		if (room!=-2 and room!=i) or i in records[active].opened:continue
 		var chest:=chamber.get_node_or_null("Chest%d"%i) as Node3D
 		if chest==null or a.position.distance_to(chest.position)>2.6:continue
+		if room>=0 and not sight(a.position,chest.position):continue
 		if i not in records[active].defeated:return "Defeat the guardian of this chamber first."
 		records[active].opened.append(i);trip_chests.append(i);chest.queue_free()
 		pending["gold"]=int(pending.get("gold",0))+12+active*8

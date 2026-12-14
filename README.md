@@ -7,7 +7,7 @@ Independent native Godot project. No HTML, browser wrapper, cloud service or log
 2. Open Godot 4 (tested with 4.7.2), choose Import, and select project.godot.
 3. Press F5. Enter a numeric world seed, then choose New settlement.
 
-WASD pans, Q/E rotates, wheel zooms, Space pauses, 1/2/3 sets clock speed, Esc opens menu.
+Settlements open in third person. WASD moves, the mouse turns, Space jumps, Shift sprints, P pauses, and F or right-click attacks. Left-click or E interacts. Hold Alt for the pointer and press B to switch between the ruler and the strategy/build camera.
 Use Save in the HUD and Load saved settlement in the menu. Settings persist locally.
 Seeded landscape, starter fortress, open gate, three buildings, crops, trees and ten customizable residents are included. Primitive original geometry is a blockout, not final semi-realistic art. The settlement economy is an early RTS simulation prototype.
 
@@ -120,7 +120,7 @@ Phase 16 adds two-point soldier patrols and selected-unit movement routes on the
 ## Phase 21 — Frontier scouting
 New frontier settlements generate terrain, forty deposits, three dungeon entrances and regional strongholds from the world seed. Deposit allocation is 20% nearby, 35% mid-range and 45% distant. Nearby wood and stone support the initial settlement. Residents and watchtowers reveal terrain. Explored ground stays dim when no friendly unit is nearby, and rivals must be discovered before kingdom actions can target them. The fog state saves with the settlement. Existing saves, scenarios, and custom map previews use their original rules.
 
-Click the ruler to enter an over-the-shoulder third-person view. To control another resident, select them and use the direct-control binding (C by default). Hold the right mouse button and drag horizontally to turn the character and the fixed shoulder camera together. Press C or Esc to return to strategy.
+The ruler is selected when a settlement opens. Select another resident in People and choose Control selected to switch. The same shoulder controls are available in dungeons, including clicking chests and exits.
 
 ## Windows updates without ZIP files
 The Windows release offers the executable and a SHA-256 checksum. For the existing `Downloads\Phase 20` installation, keep `Play-StrongholdArchitect3D.cmd` on your desktop and launch through it. The launcher checks the project's verified build, replaces only `StrongholdArchitect3D.exe` after download verification, and keeps one previous executable alongside it. If the update is unavailable, it launches the existing game. Saves remain in the game's normal local storage.

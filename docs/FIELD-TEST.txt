@@ -2,7 +2,7 @@ STRONGHOLD ARCHITECT 3D
 Phase 22 Windows field test
 
 Extract Phase 22.zip and run StrongholdArchitect3D.exe. The main menu
-should say Phase 22 • v2.21. Use an empty save slot for test settlements.
+should say Phase 22 • v2.24. Use an empty save slot for test settlements.
 
 1. Launch and view
    Open Settings and try Performance, Balanced, and High detail.
@@ -60,12 +60,15 @@ to include the build version, graphics options, and last gameplay FPS.
    list it after discovery. Save and load to verify discovery persists.
    Look for deposits farther from home and a dungeon entrance.
 
-9. Third-person camera
-   Click the ruler to enter direct control. Right-drag horizontally to
-   turn the character and camera together. Confirm that vertical dragging,
-   the mouse wheel, and Tab leave the shoulder view fixed. Walk near a
-   wall and watch the camera adjust for the obstacle. Press C or Esc to
-   restore the original strategy view.
+9. Third-person controls
+   Start a settlement and verify the ruler is under direct control.
+   Move with WASD. Move the mouse to turn the ruler and the shoulder view.
+   Hold Shift to sprint, tap Space to jump, and press P to pause.
+   Aim at a nearby building and left-click, then close the inspector.
+   Hold Alt to use the pointer. Right-click or press F to attack.
+   Press B to enter Build and again to go back to the ruler.
+   Open a dungeon and check the shoulder camera, jumping, and chest clicks.
+   Save from the settlement and reload into the same third-person view.
 
 10. Frontier diplomacy
 Scout a rival stronghold. Its gate patrol should move while in sight.

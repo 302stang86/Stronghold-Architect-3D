@@ -1,5 +1,5 @@
 STRONGHOLD ARCHITECT 3D
-Phase 22 camera hotfix (v2.21) • Windows x64
+Phase 22 Character Studio residents (v2.24) • Windows x64
 
 Extract the entire ZIP, then run StrongholdArchitect3D.exe.
 
@@ -15,11 +15,17 @@ Click buildings for construction, work, repair, or training options.
 Space pauses or resumes. F1/F2/F3 set speed. F5 saves to the active slot.
 Customize bindings in Settings > Customize controls.
 
-DIRECT CONTROL AND DUNGEONS
-C takes control of a selected resident or returns to strategy.
-In direct control, right-drag horizontally to turn in the locked shoulder view.
-F or left-click attacks. In a dungeon, E interacts with chests and exits.
-Hold Shift to sprint. In the settlement, E opens nearby buildings and dungeon entrances.
+THIRD PERSON AND DUNGEONS
+Settlements open in third person. Move with WASD and turn with the mouse.
+Space jumps, Shift sprints, and P pauses or resumes.
+Aim at a nearby site, resident, or chest and left-click to interact.
+Hold Alt to release the mouse and click UI buttons or objects directly.
+F or right-click attacks in the direction the character faces.
+E interacts with nearby sites, entrances, chests, or exits.
+Press B to enter or exit the strategy/build camera.
+Use the People panel and Control selected to switch residents.
+The nine starting NPCs use Character Studio outfits. Jobs and equipment stats
+are managed through the existing settlement controls.
 Return to the settlement to save or bank dungeon loot.
 
 SAVES AND PERFORMANCE
