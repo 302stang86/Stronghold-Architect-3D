@@ -2,6 +2,8 @@ shader_type spatial;
 global uniform bool frontier_fog_enabled;
 global uniform sampler2D frontier_fog_texture : filter_linear, repeat_disable;
 
+global uniform float snow;
+global uniform float wetness;
 uniform vec4 tint : source_color = vec4(1.0);
 uniform int surface_kind = 0;
 uniform bool terrain_colors = false;
@@ -76,7 +78,11 @@ void fragment() {
 		value = mix(1.0, value, 0.33 + distance_fade * 0.67);
 	}
 	ALBEDO = color * value;
-	ROUGHNESS = 0.89;
+	// Weather settles on surfaces that face the sky, above ground level.
+	float upward = smoothstep(0.55, 0.85, normalize(world_normal).y) * smoothstep(0.7, 1.4, world_point.y);
+	ALBEDO *= 1.0 - 0.28 * wetness;
+	ALBEDO = mix(ALBEDO, vec3(0.62, 0.65, 0.71), snow * upward);
+	ROUGHNESS = mix(0.89, 0.45, wetness);
 	if (frontier_fog_enabled) {
 		float visibility = texture(frontier_fog_texture, (world_point.xz + vec2(128.0)) / 256.0).r;
 		float light = smoothstep(0.02, 0.98, visibility);

@@ -61,6 +61,9 @@ func treat() -> bool:
 	meds -= 1
 	return recover(DOSE_SECONDS[difficulty])
 
+var wildlife: Dictionary = {}
+var journal: Dictionary = {}
+
 func snapshot() -> Dictionary:
 	return {
 		"stage": stage, "difficulty": difficulty, "wood": wood, "stone": stone,
@@ -69,7 +72,7 @@ func snapshot() -> Dictionary:
 		"work": work, "health": health, "recovery": recovery, "order": order,
 		"gathering": gathering, "player_name": player_name, "companion_name": companion_name,
 		"player_model": player_model, "companion_model": companion_model, "background": background,
-		"personality": personality, "player_position": player_position, "companion_position": companion_position
+		"personality": personality, "player_position": player_position, "companion_position": companion_position, "wildlife": wildlife, "journal": journal
 	}
 
 static func read_checkpoint(path: String = SAVE) -> Dictionary:
@@ -77,7 +80,7 @@ static func read_checkpoint(path: String = SAVE) -> Dictionary:
 	if file.load(path) != OK:
 		return {}
 	var version: Variant = file.get_value("campaign", "version", 0)
-	if version not in [1, 2]:
+	if version not in [1, 2, 3, 4]:
 		return {}
 	var values: Variant = file.get_value("campaign", "state", {})
 	if not values is Dictionary:
@@ -89,13 +92,21 @@ static func read_checkpoint(path: String = SAVE) -> Dictionary:
 			values.stage = Stage.VILLAGE
 		values.water = 0
 		values.village_clues = 0
+	if version<3:
+		values.wildlife = {}
+	if not preload("res://systems/horizon_wildlife.gd").valid_snapshot(values.get("wildlife")):
+		return {}
+	if version<4:
+		values.journal = {}
+	if not preload("res://systems/horizon_journal.gd").valid_snapshot(values.get("journal")):
+		return {}
 	var template := new().snapshot()
 	for key in template:
 		if not values.has(key) or typeof(values[key]) != typeof(template[key]):
 			return {}
 		if values[key] is float and not is_finite(values[key]):
 			return {}
-		if values[key] is Vector2 and (not values[key].is_finite() or values[key].abs().length() > 180):
+		if values[key] is Vector2 and (not values[key].is_finite() or maxf(absf(values[key].x),absf(values[key].y)) > 1024):
 			return {}
 	if values.stage not in range(Stage.COMPLETE + 1) or values.stage == Stage.LEGACY_OVERLOOK or values.difficulty not in [0, 1, 2]:
 		return {}
@@ -133,7 +144,7 @@ func restore(path: String = SAVE) -> bool:
 
 func write_checkpoint(path: String = SAVE) -> Error:
 	var file := ConfigFile.new()
-	file.set_value("campaign", "version", 2)
+	file.set_value("campaign", "version", 4)
 	file.set_value("campaign", "state", snapshot())
 	var temporary := ProjectSettings.globalize_path(path + ".tmp")
 	var target := ProjectSettings.globalize_path(path)

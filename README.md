@@ -1,4 +1,14 @@
-# Stronghold Architect 3D — Foundation Alpha v0.50
+# Stronghold Architect 3D — v2.41
+
+The current Windows build adds the 2,048 × 2,048 m Act I map, the field journal and explored-area map, wildlife coats and rabbit burrows, and the courtyard tutorial boundary.
+
+- [Download the v2.41 Windows release](https://github.com/302stang86/Stronghold-Architect-3D/releases/tag/Windows-1cfe31ec4e3a).
+- To edit the game, open `project.godot` in Godot **4.7.2**. Press F5 and select **New game · Shattered Horizon**. Use **Frontier sandbox · New settlement** to start the separate strategy mode.
+- In Act I, press **J** for the field journal. Press **Tab** to free the cursor and click the book icon.
+
+The editable project was restored using available project sources and scripts and assets recovered from the published v2.41 executable. Some recovered scripts have regenerated formatting and some imported art was converted back into editable assets. The Windows release contains the original verified executable.
+
+## Earlier project documentation
 
 Independent native Godot project. No HTML, browser wrapper, cloud service or login required.
 

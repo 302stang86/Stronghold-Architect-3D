@@ -1,6 +1,7 @@
 extends "res://systems/settlement.gd"
 # Versioned map data independent of the visual scene. Inspired by FDFD's shared map builder.
-const SIZES = [256,512,1024]
+const SIZES = [256,512,1024,2048]
+const CHUNK := 128
 const BIOMES = ["Plains","Woodland","Highlands","Riverlands","Drylands","Coastal"]
 const ASSETS = ["Stone wall","Palisade","Tower","Cottage","Keep","Gate","Tree","Rock","Farm","Road","Pond","River","Well","Crate","Torch","Bridge"]
 const STEP = 4
@@ -14,6 +15,10 @@ var objects := []
 var terrain_node: MeshInstance3D
 var props: Node3D
 var generated: Node3D
+var terrain_chunks := {}
+var chunk_signature := []
+var dirty_chunks := {}
+var incremental_rebuild := false
 
 func configure(value: int, size_value: int, biome_value: String, generation: int = 3) -> void:
 	seed_id=value
@@ -80,6 +85,13 @@ func height(x: float,z: float) -> float:
 	return a+(b-a)*tx+(c-a)*tz if tx+tz<=1.0 else d+(c-d)*(1-tx)+(b-d)*(1-tz)
 
 func rebuild_terrain() -> void:
+	if map_size==2048:
+		rebuild_chunked_terrain()
+		return
+	for tile in terrain_chunks.values():
+		tile.queue_free()
+	terrain_chunks.clear()
+	chunk_signature.clear()
 	var st:=SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var half:=map_size/2
@@ -102,6 +114,71 @@ func rebuild_terrain() -> void:
 	terrain_node.mesh=st.commit()
 	terrain_node.material_override=Visuals.surface("grass",true)
 
+func rebuild_chunked_terrain() -> void:
+	terrain_node.mesh = null
+	var signature := [seed_id,biome,terrain_generation]
+	var refresh_all := not incremental_rebuild or chunk_signature!=signature
+	chunk_signature = signature
+	var half := map_size/2
+	var surface := Visuals.surface("grass",true)
+	for x in range(-half,half,CHUNK):
+		for z in range(-half,half,CHUNK):
+			var key_xy := Vector2i(x,z)
+			if not refresh_all and not dirty_chunks.has(key_xy):
+				continue
+			var tile: MeshInstance3D = terrain_chunks.get(key_xy)
+			if tile==null:
+				tile = MeshInstance3D.new()
+				terrain_chunks[key_xy] = tile
+				terrain_node.add_child(tile)
+			tile.material_override = surface
+			tile.mesh = make_chunk(x,z)
+	dirty_chunks.clear()
+	incremental_rebuild = false
+
+func make_chunk(left: int, top: int) -> ArrayMesh:
+	var vertices := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var colors := PackedColorArray()
+	var uvs := PackedVector2Array()
+	var indices := PackedInt32Array()
+	var width := CHUNK/STEP+1
+	var tint := Color("#788d53")
+	if biome=="Drylands":
+		tint = Color("#b8a06b")
+	elif biome=="Woodland":
+		tint = Color("#536d43")
+	var water := has_natural_water()
+	for z in range(top,top+CHUNK+1,STEP):
+		for x in range(left,left+CHUNK+1,STEP):
+			var y := vertex_height(x,z)
+			var color := tint
+			if biome=="Highlands":
+				color = color.lerp(Color("#a5a29a"),smoothstep(3,12,y))
+			if water:
+				color = Color("#b6a17a").lerp(color,smoothstep(0.1,2.6,y))
+			vertices.append(Vector3(x,y,z))
+			normals.append(Vector3(vertex_height(x-STEP,z)-vertex_height(x+STEP,z),STEP*2.0,
+				vertex_height(x,z-STEP)-vertex_height(x,z+STEP)).normalized())
+			colors.append(color.darkened(0.12+0.10*ground_noise.get_noise_2d(x*3,z*3)))
+			uvs.append(Vector2(x,z)*0.12)
+	for z in width-1:
+		for x in width-1:
+			var a: int = z*width+x
+			var b := a+1
+			var c: int = a+width
+			indices.append_array(PackedInt32Array([a,b,c,b,c+1,c]))
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = vertices
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_COLOR] = colors
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays)
+	return mesh
+
 func clear_nodes(parent: Node) -> void:
 	for child in parent.get_children():
 		parent.remove_child(child)
@@ -112,7 +189,7 @@ func rebuild() -> void:
 	clear_nodes(generated)
 	if has_natural_water(): add_natural_water()
 	rng.seed=seed_id
-	var count:=clampi(map_size*2,180,1100)
+	var count:=4200 if map_size==2048 else clampi(map_size*2,180,1100)
 	if biome=="Woodland":count*=2
 	if biome=="Drylands":count/=4
 	var forest:Array[Transform3D]=[]
@@ -158,6 +235,12 @@ func sculpt(point: Vector2,radius: float,amount: float,mode: String) -> void:
 				"Smooth": h=lerpf(old,(vertex_height(x-STEP,z)+vertex_height(x+STEP,z)+vertex_height(x,z-STEP)+vertex_height(x,z+STEP))/4,w)
 			next[key(x,z)]=clampf(h-base_height(x,z),-40,40)
 	edits=next
+	if map_size==2048:
+		var reach := radius+STEP
+		for x in range(floori((point.x-reach)/CHUNK)*CHUNK,floori((point.x+reach)/CHUNK)*CHUNK+1,CHUNK):
+			for z in range(floori((point.y-reach)/CHUNK)*CHUNK,floori((point.y+reach)/CHUNK)*CHUNK+1,CHUNK):
+				dirty_chunks[Vector2i(x,z)] = true
+		incremental_rebuild = true
 	rebuild()
 
 func place_asset(kind: String, point: Vector2, angle: float, scale_value: float) -> void:
@@ -232,7 +315,7 @@ static func valid(data: Variant) -> bool:
 	if not number(gen) or gen!=int(gen) or int(gen) not in [1,2,3]: return false
 	var t=data.get("terrain")
 	var o=data.get("objects")
-	if not t is Dictionary or not o is Array or t.size()>70000 or o.size()>500: return false
+	if not t is Dictionary or not o is Array or t.size()>(263169 if int(data.size)==2048 else 70000) or o.size()>500: return false
 	var half:float=float(data.size)/2
 	for k in t:
 		var p:=str(k).split(",")
