@@ -1,0 +1,28 @@
+name: Stage the recovered v2.41 project
+on:
+  push:
+    branches: [restore-v241-source]
+permissions:
+  contents: write
+jobs:
+  stage:
+    if: github.repository == '302stang86/Stronghold-Architect-3D'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 94527916a9a55bc15d76bfe8f964fe8e03251b99
+      - name: Verify and stage the published project
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 'https://github.com/302stang86/Stronghold-Architect-3D/releases/download/Windows-1cfe31ec4e3a/Stronghold-v2.41-Godot-source.zip' --output "$RUNNER_TEMP/project.zip"
+          printf '%s  %s\n' 'faacba40e7de047821d15cc233af98a6509873d6a798ba6f639526071befff6d' "$RUNNER_TEMP/project.zip" | sha256sum -c -
+          unzip -oq "$RUNNER_TEMP/project.zip" -d "$GITHUB_WORKSPACE"
+          git add -A
+          test "$(git write-tree)" = '8e378b3d39c4e56b4a57eb01b8a30f325e462350'
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Restore the editable v2.41 Godot project [skip ci]'
+          git push origin HEAD:refs/heads/recovered-v241-project
